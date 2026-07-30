@@ -12,7 +12,7 @@ import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkVertexType;
 public class XHFPModelVertexType implements ChunkVertexType {
     public static final ChunkVertexType BASE_VERTEX_TYPE = ChunkMeshFormats.VANILLA_LIKE;
 
-	public static final int STRIDE = 48;
+	public static final int STRIDE = 52;
 	public static final GlVertexFormat VERTEX_FORMAT = GlVertexFormat.builder(STRIDE)
 		.addAllElements(BASE_VERTEX_TYPE.getVertexFormat())
 		.addElement("mc_midTexCoord", GlVertexFormat.NEXT_ALIGNED_POINTER, GlVertexAttributeFormat.UNSIGNED_SHORT, 2, false, false)
