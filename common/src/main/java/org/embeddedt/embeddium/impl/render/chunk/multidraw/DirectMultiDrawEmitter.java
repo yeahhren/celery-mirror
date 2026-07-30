@@ -15,14 +15,14 @@ public record DirectMultiDrawEmitter(MultiDrawBatch batch) implements MultiDrawE
 
     @Override
     @SuppressWarnings("IntegerMultiplicationImplicitCastToLong")
-    public void addDrawCommand(int vertexOffset, int elementCount, int indexOffset) {
+    public void addDrawCommand(int vertexOffset, int elementCount, int indexOffset, int commandCount) {
         var batch = this.batch;
         int size = batch.size;
 
         LWJGL.memPutInt(batch.pBaseVertex + (size << 2), vertexOffset);
         LWJGL.memPutInt(batch.pElementCount + (size << 2), elementCount);
         LWJGL.memPutAddress(batch.pElementPointer + (size << 3), indexOffset);
-        batch.size++;
+        batch.size += commandCount;
     }
 
     @Override

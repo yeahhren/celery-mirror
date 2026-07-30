@@ -49,12 +49,14 @@ public class IndirectMultiDrawEmitter implements MultiDrawEmitter {
     }
 
     @Override
-    public void addDrawCommand(int vertexOffset, int elementCount, int indexOffset) {
+    public void addDrawCommand(int vertexOffset, int elementCount, int indexOffset, int commandCount) {
         long ptr = this.indirectBuffer + (long)this.numCommands * COMMAND_SIZE;
         LWJGL.memPutInt(ptr + 0L, elementCount);
         LWJGL.memPutInt(ptr + 8L, indexOffset / 4);
         LWJGL.memPutInt(ptr + 12L, vertexOffset);
-        this.numCommands++;
+
+        // A zero count leaves the speculative command slot open to be overwritten by the next candidate.
+        this.numCommands += commandCount;
     }
 
     @Override
