@@ -6,8 +6,6 @@ import org.embeddedt.embeddium.impl.gl.device.MultiDrawBatch;
 import org.embeddedt.embeddium.impl.gl.tessellation.GlIndexType;
 import org.embeddedt.embeddium.impl.gl.tessellation.GlPrimitiveType;
 import org.embeddedt.embeddium.impl.gl.tessellation.GlTessellation;
-import org.embeddedt.embeddium.impl.model.quad.properties.ModelQuadFacing;
-import org.embeddedt.embeddium.impl.render.chunk.data.SectionRenderDataUnsafe;
 import static org.taumc.celeritas.lwjgl.LWJGLServiceProvider.LWJGL;
 
 public record DirectMultiDrawEmitter(MultiDrawBatch batch) implements MultiDrawEmitter {
@@ -17,23 +15,14 @@ public record DirectMultiDrawEmitter(MultiDrawBatch batch) implements MultiDrawE
 
     @Override
     @SuppressWarnings("IntegerMultiplicationImplicitCastToLong")
-    public void addDrawCommands(long pMeshData, int mask, int indexPointerMask) {
+    public void addDrawCommand(int vertexOffset, int elementCount, int indexOffset) {
         var batch = this.batch;
-        final var pBaseVertex = batch.pBaseVertex;
-        final var pElementCount = batch.pElementCount;
-        final var pElementPointer = batch.pElementPointer;
-
         int size = batch.size;
 
-        for (int facing = 0; facing < ModelQuadFacing.COUNT; facing++) {
-            LWJGL.memPutInt(pBaseVertex + (size << 2), SectionRenderDataUnsafe.getVertexOffset(pMeshData, facing));
-            LWJGL.memPutInt(pElementCount + (size << 2), SectionRenderDataUnsafe.getElementCount(pMeshData, facing));
-            LWJGL.memPutAddress(pElementPointer + (size << 3), SectionRenderDataUnsafe.getIndexOffset(pMeshData, facing) & indexPointerMask);
-
-            size += (mask >> facing) & 1;
-        }
-
-        batch.size = size;
+        LWJGL.memPutInt(batch.pBaseVertex + (size << 2), vertexOffset);
+        LWJGL.memPutInt(batch.pElementCount + (size << 2), elementCount);
+        LWJGL.memPutAddress(batch.pElementPointer + (size << 3), indexOffset);
+        batch.size++;
     }
 
     @Override

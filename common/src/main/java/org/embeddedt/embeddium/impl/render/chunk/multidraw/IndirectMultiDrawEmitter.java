@@ -8,8 +8,6 @@ import org.embeddedt.embeddium.impl.gl.device.DrawCommandList;
 import org.embeddedt.embeddium.impl.gl.tessellation.GlIndexType;
 import org.embeddedt.embeddium.impl.gl.tessellation.GlPrimitiveType;
 import org.embeddedt.embeddium.impl.gl.tessellation.GlTessellation;
-import org.embeddedt.embeddium.impl.model.quad.properties.ModelQuadFacing;
-import org.embeddedt.embeddium.impl.render.chunk.data.SectionRenderDataUnsafe;
 import static org.taumc.celeritas.lwjgl.LWJGLServiceProvider.LWJGL;
 import org.taumc.celeritas.lwjgl.LWJGLServiceProvider;
 
@@ -51,22 +49,12 @@ public class IndirectMultiDrawEmitter implements MultiDrawEmitter {
     }
 
     @Override
-    public void addDrawCommands(long pMeshData, int facingMask, int indexPointerMask) {
-        int size = this.numCommands;
-
-        long basePtr = this.indirectBuffer;
-
-        for (int facing = 0; facing < ModelQuadFacing.COUNT; facing++) {
-            long ptr = basePtr + (long)size * COMMAND_SIZE;
-            LWJGL.memPutInt(ptr + 0L, SectionRenderDataUnsafe.getElementCount(pMeshData, facing)); // count
-            int indexOffset = SectionRenderDataUnsafe.getIndexOffset(pMeshData, facing) & indexPointerMask;
-            LWJGL.memPutInt(ptr + 8L, indexOffset / 4);
-            LWJGL.memPutInt(ptr + 12L, SectionRenderDataUnsafe.getVertexOffset(pMeshData, facing)); // baseVertex
-
-            size += (facingMask >> facing) & 1;
-        }
-
-        this.numCommands = size;
+    public void addDrawCommand(int vertexOffset, int elementCount, int indexOffset) {
+        long ptr = this.indirectBuffer + (long)this.numCommands * COMMAND_SIZE;
+        LWJGL.memPutInt(ptr + 0L, elementCount);
+        LWJGL.memPutInt(ptr + 8L, indexOffset / 4);
+        LWJGL.memPutInt(ptr + 12L, vertexOffset);
+        this.numCommands++;
     }
 
     @Override

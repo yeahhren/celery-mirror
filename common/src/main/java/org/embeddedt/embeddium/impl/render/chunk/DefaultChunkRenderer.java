@@ -146,8 +146,6 @@ public abstract class DefaultChunkRenderer extends ShaderChunkRenderer {
         int originY = renderRegion.getChunkY();
         int originZ = renderRegion.getChunkZ();
 
-        int indexPointerMask = pass.isSorted() ? 0xFFFFFFFF : 0;
-
         while (iterator.hasNext()) {
             int sectionIndex = iterator.nextByteAsInt();
 
@@ -168,7 +166,7 @@ public abstract class DefaultChunkRenderer extends ShaderChunkRenderer {
             slices &= SectionRenderDataUnsafe.getSliceMask(pMeshData);
 
             if (slices != 0) {
-                emitter.addDrawCommands(pMeshData, slices, indexPointerMask);
+                emitter.addDrawCommands(pMeshData, slices, pass.isSorted());
             }
         }
     }
