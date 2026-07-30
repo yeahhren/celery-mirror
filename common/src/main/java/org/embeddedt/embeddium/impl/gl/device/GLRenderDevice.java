@@ -21,8 +21,6 @@ public class GLRenderDevice implements RenderDevice {
     private final DrawCommandList drawCommandList = new ImmediateDrawCommandList();
 
     private final DeviceFunctions functions = new DeviceFunctions(this);
-    private final boolean supportsMultiDrawElementsBaseVertex = LWJGL.isOpenGLVersionSupported(3, 2)
-            || LWJGL.isExtensionSupported(GLExtension.ARB_draw_elements_base_vertex);
 
     private boolean isActive;
     private GlTessellation activeTessellation;
@@ -270,9 +268,6 @@ public class GLRenderDevice implements RenderDevice {
 
         @Override
         public void multiDrawElementsBaseVertex(MultiDrawBatch batch, GlPrimitiveType primitiveType, GlIndexType indexType) {
-            if (!GLRenderDevice.this.supportsMultiDrawElementsBaseVertex) {
-                throw new UnsupportedOperationException("Platform does not support DrawElementsBaseVertex");
-            }
             LWJGL.glMultiDrawElementsBaseVertex(primitiveType.getId(),
                     batch.pElementCount,
                     indexType.getFormatId(),
