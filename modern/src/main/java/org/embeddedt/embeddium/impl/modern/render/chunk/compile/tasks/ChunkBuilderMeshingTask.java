@@ -137,6 +137,10 @@ public class ChunkBuilderMeshingTask extends ChunkBuilderTask<ChunkBuildOutput> 
                         blockPos.set(x, y, z);
                         modelOffset.set(x & 15, y & 15, z & 15);
 
+                        if (occluderBoxes != null) {
+                            occluderBoxes.markRenderable(x, y, z);
+                        }
+
                         //? if shaders && >=1.17 {
                         if (voxelizingLight && blockState.getBlock() instanceof net.minecraft.world.level.block.LightBlock) {
                             cache.getSpecialBlockRenderer().voxelizeLightBlock(blockPos, blockState, buffers);

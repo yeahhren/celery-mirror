@@ -1,5 +1,6 @@
 package org.embeddedt.embeddium.impl.render.chunk.occlusion;
 
+import grondag.bitraster.PackedBox;
 import org.embeddedt.embeddium.impl.common.util.MathUtil;
 import org.embeddedt.embeddium.impl.render.chunk.LocalSectionIndex;
 import org.embeddedt.embeddium.impl.render.chunk.PackedSectionMetadata;
@@ -297,18 +298,22 @@ public class OcclusionCuller {
                 visible = aperture != FastFrustumClamping.EMPTY;
             }
 
+            boolean traverse = visible;
+
             if (this.rasterActive && visible) {
-                visible = this.rasterTest(idx, chunkX, chunkY, chunkZ, camX, camY, camZ, compactMeta);
+                RasterOccluder.SectionVisibility result = this.rasterTest(idx, chunkX, chunkY, chunkZ, camX, camY, camZ, compactMeta);
+                visible = result == RasterOccluder.SectionVisibility.VISIBLE;
+                traverse = result != RasterOccluder.SectionVisibility.HIDDEN;
             }
 
             int sectionIndex = LocalSectionIndex.pack(chunkX, chunkY, chunkZ);
             visitor.visit(idx, regionId, sectionIndex, compactMeta, visible);
 
-            if (!visible) {
+            if (!traverse) {
                 continue;
             }
 
-            if (visibleCells != null) {
+            if (visible && visibleCells != null) {
                 visibleCells[visibleCount++] = entry;
             }
 
@@ -351,28 +356,29 @@ public class OcclusionCuller {
         this.visibleCount = visibleCount;
     }
 
-    private boolean rasterTest(int idx, int chunkX, int chunkY, int chunkZ, int camX, int camY, int camZ, int meta) {
+    private RasterOccluder.SectionVisibility rasterTest(int idx, int chunkX, int chunkY, int chunkZ, int camX, int camY, int camZ, int meta) {
         int dx = chunkX - camX;
         int dy = chunkY - camY;
         int dz = chunkZ - camZ;
         int squaredChunkDist = (dx * dx) + (dy * dy) + (dz * dz);
 
+        boolean hasGeometry =
+                (PackedSectionMetadata.getCompactVisualsFlags(meta) & (1 << RenderVisualsService.HAS_BLOCK_GEOMETRY)) != 0;
+
+        var section = this.lattice.latticeSection[idx];
+        var built = section != null ? section.getBuiltContext() : null;
+        int[] data = built != null ? built.occluderBoxes : null;
+
+        int bounds = data != null ? OccluderBoxBuilder.bounds(data) : PackedBox.FULL_BOX;
+
         var occluder = this.rasterOccluder;
+        RasterOccluder.SectionVisibility result = occluder.testSection(chunkX << 4, chunkY << 4, chunkZ << 4, squaredChunkDist, bounds);
 
-        if (!occluder.isSectionVisible(chunkX << 4, chunkY << 4, chunkZ << 4, squaredChunkDist)) {
-            return false;
+        if (result == RasterOccluder.SectionVisibility.VISIBLE && hasGeometry && data != null) {
+            occluder.occlude(data);
         }
 
-        if ((PackedSectionMetadata.getCompactVisualsFlags(meta) & (1 << RenderVisualsService.HAS_BLOCK_GEOMETRY)) != 0) {
-            var section = this.lattice.latticeSection[idx];
-            var built = section != null ? section.getBuiltContext() : null;
-
-            if (built != null && built.occluderBoxes != null) {
-                occluder.drawOccluders(built.occluderBoxes, squaredChunkDist);
-            }
-        }
-
-        return true;
+        return result;
     }
 
     public int rasterBacktrackCount() {

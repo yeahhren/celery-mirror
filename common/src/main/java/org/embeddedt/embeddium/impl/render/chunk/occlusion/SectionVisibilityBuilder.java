@@ -26,6 +26,7 @@ public class SectionVisibilityBuilder {
     private static final int[] INDICES_TO_INITIATE_FLOODFILL = buildFloodfillIndices();
 
     private final BitSet blocks;
+    private final RenderableBounds renderableBounds = new RenderableBounds();
 
     private boolean floodFilled;
 
@@ -65,12 +66,16 @@ public class SectionVisibilityBuilder {
         this.blocks.set(getIndex(x & 15, y & 15, z & 15));
     }
 
+    public void markRenderable(int x, int y, int z) {
+        this.renderableBounds.mark(x & 15, y & 15, z & 15);
+    }
+
     public int @Nullable [] computeOccluderBoxes() {
         if (this.floodFilled) {
             throw new IllegalStateException("opacity was consumed by computeVisibilityEncoding()");
         }
 
-        return OccluderBoxBuilder.boxesFrom(this.blocks);
+        return OccluderBoxBuilder.dataFrom(this.blocks, this.renderableBounds);
     }
 
     private long computeWithFloodFill() {

@@ -4,7 +4,6 @@ import it.unimi.dsi.fastutil.longs.Long2ReferenceMap;
 import it.unimi.dsi.fastutil.longs.Long2ReferenceOpenHashMap;
 import org.embeddedt.embeddium.impl.render.chunk.ChunkUpdateType;
 import org.embeddedt.embeddium.impl.render.chunk.RenderSection;
-import org.embeddedt.embeddium.impl.render.chunk.occlusion.geometry.OccluderBoxes;
 import org.embeddedt.embeddium.impl.render.chunk.bench.voxel.VoxelWorld;
 import org.embeddedt.embeddium.impl.render.chunk.region.RenderRegion;
 import org.embeddedt.embeddium.impl.render.chunk.region.RenderRegionManager;
@@ -284,7 +283,7 @@ public final class SyntheticWorld {
                     int index = gridIndex(x, y, z, radius, width);
 
                     if (occluderBoxes != null) {
-                        occluderBoxes[index] = OccluderBoxes.from(slice.opacityBits());
+                        occluderBoxes[index] = slice.occlusionData();
                     }
 
                     visibility[index] = slice.computeVisibility();
