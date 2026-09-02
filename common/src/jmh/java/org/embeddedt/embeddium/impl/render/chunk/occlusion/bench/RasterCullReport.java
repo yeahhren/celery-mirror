@@ -18,40 +18,56 @@ public final class RasterCullReport {
     public static void main(String[] args) {
         BenchPlatform.ensureInitialized();
 
-        System.out.printf("%-8s  %-8s  %10s  %10s%n", "world", "camera", "visited", "visible");
-        System.out.println("-".repeat(42));
+        System.out.printf("%-8s  %-8s  %10s  %10s  %8s  %10s%n",
+                "world", "camera", "baseline", "occluded", "delta", "backtrack");
+        System.out.println("-".repeat(66));
 
         for (WorldType world : WORLDS) {
-            var syntheticWorld = new SyntheticWorld(world, RENDER_DISTANCE, true);
+            var syntheticWorld = new SyntheticWorld(world, RENDER_DISTANCE, true, true);
             float searchDistance = syntheticWorld.getSearchDistance();
             int numRegions = BenchPlatform.regionManager().getRegionIdsLength();
 
-            var lattice = new SectionLattice(SyntheticWorld.MIN_SECTION_Y, SyntheticWorld.MAX_SECTION_Y, false);
+            var baselineLattice = new SectionLattice(SyntheticWorld.MIN_SECTION_Y, SyntheticWorld.MAX_SECTION_Y,
+                    false, false);
+            var rasterLattice = new SectionLattice(SyntheticWorld.MIN_SECTION_Y, SyntheticWorld.MAX_SECTION_Y,
+                    false, true);
 
             for (RenderSection section : syntheticWorld.getConstructionOrder()) {
-                lattice.attach(section);
+                baselineLattice.attach(section);
+                rasterLattice.attach(section);
             }
 
             int frame = 0;
 
             for (Placement placement : placements()) {
-                long visited = 0;
-                long visible = 0;
+                long baseline = 0;
+                long occluded = 0;
+                long backtracks = 0;
 
                 for (int step = 0; step < YAW_STEPS; step++) {
                     Viewport viewport = Cameras.viewport(8.5, placement.y(), 8.5,
                             (360.0f / YAW_STEPS) * step, placement.pitch(), RENDER_DISTANCE);
 
-                    var visitor = new CountingVisitor();
-                    lattice.ensureWindowCovers(viewport.getChunkCoord(), searchDistance);
-                    lattice.findVisible(visitor, viewport, searchDistance, numRegions, true, true, ++frame);
+                    var without = new CountingVisitor();
+                    baselineLattice.ensureWindowCovers(viewport.getChunkCoord(), searchDistance);
+                    baselineLattice.findVisible(without, viewport, searchDistance, numRegions, true, true, ++frame);
 
-                    visited += visitor.visited;
-                    visible += visitor.visible;
+                    var with = new CountingVisitor();
+                    rasterLattice.ensureWindowCovers(viewport.getChunkCoord(), searchDistance);
+                    rasterLattice.findVisible(with, viewport, searchDistance, numRegions, true, true, ++frame);
+
+                    baseline += without.visible;
+                    occluded += with.visible;
+                    backtracks += rasterLattice.rasterBacktrackCount();
                 }
 
-                System.out.printf("%-8s  %-8s  %10d  %10d%n", world, placement.name(),
-                        visited / YAW_STEPS, visible / YAW_STEPS);
+                long meanBaseline = baseline / YAW_STEPS;
+                long meanOccluded = occluded / YAW_STEPS;
+                double delta = meanBaseline == 0 ? 0.0
+                        : ((meanOccluded - meanBaseline) * 100.0) / meanBaseline;
+
+                System.out.printf("%-8s  %-8s  %10d  %10d  %7.1f%%  %10d%n", world, placement.name(),
+                        meanBaseline, meanOccluded, delta, backtracks / YAW_STEPS);
             }
         }
     }

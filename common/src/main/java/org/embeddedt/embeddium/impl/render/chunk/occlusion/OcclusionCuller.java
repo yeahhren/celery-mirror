@@ -3,10 +3,12 @@ package org.embeddedt.embeddium.impl.render.chunk.occlusion;
 import org.embeddedt.embeddium.impl.common.util.MathUtil;
 import org.embeddedt.embeddium.impl.render.chunk.LocalSectionIndex;
 import org.embeddedt.embeddium.impl.render.chunk.PackedSectionMetadata;
+import org.embeddedt.embeddium.impl.render.chunk.lists.RenderVisualsService;
 import org.embeddedt.embeddium.impl.render.chunk.region.RenderRegion;
 import org.embeddedt.embeddium.impl.render.viewport.CameraTransform;
 import org.embeddedt.embeddium.impl.render.viewport.Viewport;
 import org.embeddedt.embeddium.impl.render.viewport.frustum.Frustum;
+import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3ic;
 
 import static org.embeddedt.embeddium.impl.common.util.MathUtil.nearestToZero;
@@ -114,13 +116,17 @@ public class OcclusionCuller {
 
     private final RegionCullCache regionCullCache = new RegionCullCache();
 
+    private final @Nullable RasterOccluder rasterOccluder;
+    private boolean rasterActive;
+
     private boolean isCameraInUnloadedSection;
     private boolean isMultiRootSearch;
 
-    public OcclusionCuller(SectionLattice lattice, int minSectionY, int maxSectionY) {
+    public OcclusionCuller(SectionLattice lattice, int minSectionY, int maxSectionY, boolean rasterOcclusion) {
         this.lattice = lattice;
         this.minSectionY = minSectionY;
         this.maxSectionY = maxSectionY;
+        this.rasterOccluder = rasterOcclusion ? new RasterOccluder() : null;
     }
 
     /**
@@ -180,6 +186,12 @@ public class OcclusionCuller {
         }
         if (this.isMultiRootSearch) {
             allowFrustumClamping = false;
+        }
+
+        this.rasterActive = this.rasterOccluder != null && useOcclusionCulling && viewport.getVpMatrix() != null;
+
+        if (this.rasterActive) {
+            this.rasterOccluder.prepareScene(frame, viewport);
         }
 
         this.process(visitor, viewport, searchDistance, useOcclusionCulling, allowFrustumClamping, frame);
@@ -285,6 +297,10 @@ public class OcclusionCuller {
                 visible = aperture != FastFrustumClamping.EMPTY;
             }
 
+            if (this.rasterActive && visible) {
+                visible = this.rasterTest(idx, chunkX, chunkY, chunkZ, camX, camY, camZ, compactMeta);
+            }
+
             int sectionIndex = LocalSectionIndex.pack(chunkX, chunkY, chunkZ);
             visitor.visit(idx, regionId, sectionIndex, compactMeta, visible);
 
@@ -333,6 +349,34 @@ public class OcclusionCuller {
 
         this.tail = tail;
         this.visibleCount = visibleCount;
+    }
+
+    private boolean rasterTest(int idx, int chunkX, int chunkY, int chunkZ, int camX, int camY, int camZ, int meta) {
+        int dx = chunkX - camX;
+        int dy = chunkY - camY;
+        int dz = chunkZ - camZ;
+        int squaredChunkDist = (dx * dx) + (dy * dy) + (dz * dz);
+
+        var occluder = this.rasterOccluder;
+
+        if (!occluder.isSectionVisible(chunkX << 4, chunkY << 4, chunkZ << 4, squaredChunkDist)) {
+            return false;
+        }
+
+        if ((PackedSectionMetadata.getCompactVisualsFlags(meta) & (1 << RenderVisualsService.HAS_BLOCK_GEOMETRY)) != 0) {
+            var section = this.lattice.latticeSection[idx];
+            var built = section != null ? section.getBuiltContext() : null;
+
+            if (built != null && built.occluderBoxes != null) {
+                occluder.drawOccluders(built.occluderBoxes, squaredChunkDist);
+            }
+        }
+
+        return true;
+    }
+
+    public int rasterBacktrackCount() {
+        return this.rasterOccluder == null ? 0 : this.rasterOccluder.backtrackCount();
     }
 
     // Visit each selected neighbour using both its linear array offset and

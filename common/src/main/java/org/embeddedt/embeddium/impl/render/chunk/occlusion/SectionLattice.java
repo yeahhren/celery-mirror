@@ -192,11 +192,15 @@ public final class SectionLattice {
      *                      visit-state array
      */
     public SectionLattice(int minSectionY, int maxSectionY, boolean hasShadowPass) {
+        this(minSectionY, maxSectionY, hasShadowPass, false);
+    }
+
+    public SectionLattice(int minSectionY, int maxSectionY, boolean hasShadowPass, boolean rasterOcclusion) {
         this.minSectionY = minSectionY;
         this.maxSectionY = maxSectionY;
         this.baseY = minSectionY - 1;
         this.dimY = (maxSectionY - minSectionY) + 2;
-        this.culler = new OcclusionCuller(this, minSectionY, maxSectionY);
+        this.culler = new OcclusionCuller(this, minSectionY, maxSectionY, rasterOcclusion);
         this.shadowCuller = hasShadowPass ? new ShadowOcclusionCuller(this) : null;
 
         if (this.dimY > MAX_DIM) {
@@ -457,6 +461,10 @@ public final class SectionLattice {
                 useOcclusionCulling, allowFrustumClamping, this.shadowCuller != null, frame);
 
         return this.snapshot(this.visitState, this.mainSnapshotBuffers);
+    }
+
+    public int rasterBacktrackCount() {
+        return this.culler.rasterBacktrackCount();
     }
 
     /**
