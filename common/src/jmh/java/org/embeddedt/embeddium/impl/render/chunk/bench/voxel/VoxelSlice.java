@@ -101,4 +101,29 @@ public final class VoxelSlice {
 
         return occluder.computeVisibilityEncoding();
     }
+
+    public long[] opacityBits() {
+        var bits = new long[64];
+
+        if (this.empty) {
+            return bits;
+        }
+
+        byte[] blocks = this.blocks;
+
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                int row = ((y + 1) * AREA) + ((z + 1) * SIZE) + 1;
+
+                for (int x = 0; x < 16; x++) {
+                    if (VoxelWorld.isOpaque(blocks[row + x])) {
+                        int index = x | (z << 4) | (y << 8);
+                        bits[index >> 6] |= 1L << (index & 63);
+                    }
+                }
+            }
+        }
+
+        return bits;
+    }
 }
