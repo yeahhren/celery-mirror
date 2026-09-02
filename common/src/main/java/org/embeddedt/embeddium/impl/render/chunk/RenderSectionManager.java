@@ -347,6 +347,8 @@ public abstract class RenderSectionManager {
 
     protected abstract boolean useFogOcclusion();
 
+    protected abstract boolean useRasterOcclusionCulling();
+
     private float getSearchDistance(@Nullable Matrix4fc projectionMatrix) {
         float distance;
 

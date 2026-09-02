@@ -2,11 +2,8 @@ package org.embeddedt.embeddium.impl.render.chunk.occlusion;
 
 import it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
-import org.embeddedt.embeddium.impl.render.chunk.occlusion.geometry.BoxFinder;
-import org.embeddedt.embeddium.impl.render.chunk.occlusion.geometry.OccluderBoxes;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Arrays;
 import java.util.BitSet;
 
 /**
@@ -16,7 +13,7 @@ import java.util.BitSet;
 public class SectionVisibilityBuilder {
     private static final int SECTION_AXIS_SIZE = 16;
     private static final int SECTION_AXIS_MASK = SECTION_AXIS_SIZE - 1;
-    private static final int TOTAL_BLOCKS = SECTION_AXIS_SIZE * SECTION_AXIS_SIZE * SECTION_AXIS_SIZE;
+    static final int TOTAL_BLOCKS = SECTION_AXIS_SIZE * SECTION_AXIS_SIZE * SECTION_AXIS_SIZE;
     private static final int BLOCKS_ON_ONE_FACE = SECTION_AXIS_SIZE * SECTION_AXIS_SIZE;
     private static final int BITS_PER_AXIS = 4;
     private static final int X_SHIFT = 0;
@@ -73,11 +70,7 @@ public class SectionVisibilityBuilder {
             throw new IllegalStateException("opacity was consumed by computeVisibilityEncoding()");
         }
 
-        if (this.blocks.isEmpty()) {
-            return null;
-        }
-
-        return OccluderBoxes.from(Arrays.copyOf(this.blocks.toLongArray(), BoxFinder.INTERIOR_CACHE_WORDS));
+        return OccluderBoxBuilder.boxesFrom(this.blocks);
     }
 
     private long computeWithFloodFill() {
@@ -173,7 +166,7 @@ public class SectionVisibilityBuilder {
         }
     }
 
-    private static int getIndex(int x, int y, int z) {
+    static int getIndex(int x, int y, int z) {
         return (y << Y_SHIFT) | (z << Z_SHIFT) | (x << X_SHIFT);
     }
 }

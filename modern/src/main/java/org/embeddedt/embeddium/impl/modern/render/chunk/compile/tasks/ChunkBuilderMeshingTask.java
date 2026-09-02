@@ -21,6 +21,7 @@ import org.embeddedt.embeddium.impl.render.chunk.compile.tasks.ChunkBuilderTask;
 import org.embeddedt.embeddium.impl.render.chunk.data.BuiltRenderSectionData;
 import org.embeddedt.embeddium.impl.render.chunk.data.BuiltSectionMeshParts;
 import org.embeddedt.embeddium.impl.render.chunk.data.MinecraftBuiltRenderSectionData;
+import org.embeddedt.embeddium.impl.render.chunk.occlusion.OccluderBoxBuilder;
 import org.embeddedt.embeddium.impl.render.chunk.occlusion.VisibilityEncoding;
 import org.embeddedt.embeddium.impl.render.chunk.terrain.TerrainRenderPass;
 import org.embeddedt.embeddium.impl.util.WorldUtil;
@@ -66,13 +67,16 @@ public class ChunkBuilderMeshingTask extends ChunkBuilderTask<ChunkBuildOutput> 
 
     private final int buildTime;
     private final Vector3d camera;
+    private final boolean rasterOcclusion;
 
 
-    public ChunkBuilderMeshingTask(RenderSection render, ChunkRenderContext renderContext, int time, Vector3d camera) {
+    public ChunkBuilderMeshingTask(RenderSection render, ChunkRenderContext renderContext, int time, Vector3d camera,
+                                   boolean rasterOcclusion) {
         this.render = render;
         this.renderContext = renderContext;
         this.buildTime = time;
         this.camera = camera;
+        this.rasterOcclusion = rasterOcclusion;
     }
 
     @Override
@@ -80,6 +84,7 @@ public class ChunkBuilderMeshingTask extends ChunkBuilderTask<ChunkBuildOutput> 
         ModernChunkBuildContext buildContext = (ModernChunkBuildContext)jobContext;
         MinecraftBuiltRenderSectionData<TextureAtlasSprite, BlockEntity> renderData = new MinecraftBuiltRenderSectionData<>();
         VisGraph occluder = new VisGraph();
+        OccluderBoxBuilder occluderBoxes = this.rasterOcclusion ? new OccluderBoxBuilder() : null;
 
         ChunkBuildBuffers buffers = buildContext.buffers;
         buffers.init(renderData, this.render.getSectionIndex());
@@ -224,6 +229,10 @@ public class ChunkBuilderMeshingTask extends ChunkBuilderTask<ChunkBuildOutput> 
 
                         if (blockState.isSolidRender(/*? if <1.21.11 {*/ slice, blockPos /*?}*/)) {
                             occluder.setOpaque(blockPos);
+
+                            if (occluderBoxes != null) {
+                                occluderBoxes.markOpaque(x, y, z);
+                            }
                         }
                     }
                 }
@@ -245,6 +254,10 @@ public class ChunkBuilderMeshingTask extends ChunkBuilderTask<ChunkBuildOutput> 
         }
 
         encodeVisibilityData(occluder, renderData);
+
+        if (occluderBoxes != null) {
+            renderData.occluderBoxes = occluderBoxes.build();
+        }
 
         postSectionDataBuiltEvent(renderData);
 
