@@ -1,5 +1,6 @@
 package org.embeddedt.embeddium.impl.render.chunk.bench.voxel;
 
+import org.embeddedt.embeddium.impl.render.chunk.occlusion.OccluderBoxBuilder;
 import org.embeddedt.embeddium.impl.render.chunk.occlusion.SectionVisibilityBuilder;
 import org.embeddedt.embeddium.impl.render.chunk.occlusion.VisibilityEncoding;
 
@@ -100,6 +101,35 @@ public final class VoxelSlice {
         }
 
         return occluder.computeVisibilityEncoding();
+    }
+
+    public int[] occlusionData() {
+        if (this.empty) {
+            return null;
+        }
+
+        var builder = new OccluderBoxBuilder();
+        byte[] blocks = this.blocks;
+
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                int row = ((y + 1) * AREA) + ((z + 1) * SIZE) + 1;
+
+                for (int x = 0; x < 16; x++) {
+                    int block = blocks[row + x];
+
+                    if (VoxelWorld.isOpaque(block)) {
+                        builder.markOpaque(x, y, z);
+                    }
+
+                    if (VoxelWorld.isRenderable(block)) {
+                        builder.markRenderable(x, y, z);
+                    }
+                }
+            }
+        }
+
+        return builder.build();
     }
 
     public long[] opacityBits() {

@@ -14,8 +14,17 @@ public final class RasterOccluder extends BoxOccluder {
     /** Beyond 7 chunks, expand tests by a block to absorb rasterization error. From canvas's trial and error. */
     private static final int FUZZ_SQUARED_CHUNK_DIST = 7 * 7;
 
-    private int maxDrawnSquaredDist;
     private int backtrackCount;
+
+    public enum SectionVisibility {
+        /** nothing of the section is visible, and nothing behind it can be reached through it */
+        HIDDEN,
+        /** the section draws nothing visible, but the space it occupies is not fully covered, so
+         *  traversal must continue through it or geometry behind it would be lost */
+        TRAVERSABLE,
+        /** the section is visible and can be used to occlude other sections */
+        VISIBLE
+    }
 
     public RasterOccluder() {
         super(new PerspectiveRasterizer());
@@ -45,7 +54,6 @@ public final class RasterOccluder extends BoxOccluder {
 
         var transform = viewport.getTransform();
 
-        this.maxDrawnSquaredDist = 0;
         this.backtrackCount = 0;
 
         invalidate();
@@ -54,42 +62,34 @@ public final class RasterOccluder extends BoxOccluder {
     }
 
     /**
-     * {@return whether any part of the section is unoccluded}
-     *
-     * <p>Must be called before {@link #drawOccluders}, or a section would occlude itself.
+     * tests the tight bounds of what the section draws first. a section whose geometry is hidden
+     * may still have unoccluded empty space, so a second test decides whether traversal continues.
+     * must run before occlude(), or a section would occlude itself.
      */
-    public boolean isSectionVisible(int originX, int originY, int originZ, int squaredChunkDist) {
+    public SectionVisibility testSection(int originX, int originY, int originZ, int squaredChunkDist, int bounds) {
         prepareRegion(originX, originY, originZ,
                 PackedBox.rangeFromSquareChunkDist(squaredChunkDist), squaredChunkDist);
 
         if (squaredChunkDist <= NEAR_SQUARED_CHUNK_DIST) {
-            return true;
+            return SectionVisibility.VISIBLE;
         }
 
-        boolean visible = isBoxVisible(PackedBox.FULL_BOX,
-                squaredChunkDist >= FUZZ_SQUARED_CHUNK_DIST ? 1 : 0);
+        int fuzz = squaredChunkDist >= FUZZ_SQUARED_CHUNK_DIST ? 1 : 0;
 
-        if (!visible && squaredChunkDist < this.maxDrawnSquaredDist) {
+        if (isBoxVisible(bounds, fuzz)) {
+            return SectionVisibility.VISIBLE;
+        }
+
+        if (squaredChunkDist < maxSquaredChunkDistance()) {
             this.backtrackCount++;
         }
 
-        return visible;
-    }
-
-    public void drawOccluders(int[] boxes, int squaredChunkDist) {
-        int range = PackedBox.rangeFromSquareChunkDist(squaredChunkDist);
-
-        for (int box : boxes) {
-            if (range > PackedBox.range(box)) {
-                break;
-            }
-
-            occludeBox(box);
+        // only worth asking when the bounds were tighter than the section itself
+        if (bounds != PackedBox.FULL_BOX && isBoxVisible(PackedBox.FULL_BOX, fuzz)) {
+            return SectionVisibility.TRAVERSABLE;
         }
 
-        if (squaredChunkDist > this.maxDrawnSquaredDist) {
-            this.maxDrawnSquaredDist = squaredChunkDist;
-        }
+        return SectionVisibility.HIDDEN;
     }
 
     // the buffer holds coverage only, with no depth, so it's correct only if sections are drawn
