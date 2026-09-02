@@ -34,7 +34,8 @@ public class Constants {
 	static final int PRECISE_PIXEL_SIZE = 1 << PRECISION_BITS;
 	static final int PRECISE_PIXEL_CENTER = PRECISE_PIXEL_SIZE / 2;
 	static final int SCANT_PRECISE_PIXEL_CENTER = PRECISE_PIXEL_CENTER - 1;
-	static final int TILE_WIDTH_BITS = 8;
+	// CELERITAS: 8 upstream; 7 gives a 1024px buffer, which matches 2048's culling to within 0.1% at ~1.7x the speed
+	static final int TILE_WIDTH_BITS = 7;
 	static final int TILE_WIDTH = 1 << TILE_WIDTH_BITS;
 	static final int TILE_WIDTH_MASK = TILE_WIDTH - 1;
 	public static final int PIXEL_WIDTH = TILE_WIDTH * TILE_PIXEL_DIAMETER;
@@ -48,7 +49,8 @@ public class Constants {
 	 * clamp to this to ensure value + half pixel rounds down to last pixel.
 	 */
 	static final int PRECISE_WIDTH_CLAMP = PRECISE_WIDTH - PRECISE_PIXEL_CENTER;
-	static final int TILE_HEIGHT_BITS = 8;
+	// CELERITAS: 8 upstream. See TILE_WIDTH_BITS
+	static final int TILE_HEIGHT_BITS = 7;
 	static final int TILE_HEIGHT = 1 << TILE_HEIGHT_BITS;
 	static final int TILE_HEIGHT_MASK = (TILE_HEIGHT - 1) << TILE_WIDTH_BITS;
 	public static final int PIXEL_HEIGHT = TILE_HEIGHT * TILE_PIXEL_DIAMETER;

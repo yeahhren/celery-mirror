@@ -152,6 +152,16 @@ tasks.register('jmh', JavaExec) {
     }
 }
 
+tasks.register('rasterCullReport', JavaExec) {
+    group = 'verification'
+    description = 'Reports visible section counts per world and camera placement.'
+
+    classpath = sourceSets.jmh.runtimeClasspath
+    mainClass = 'org.embeddedt.embeddium.impl.render.chunk.occlusion.bench.RasterCullReport'
+
+    maxHeapSize = '1g'
+}
+
 publishing {
     publications {
         mavenJava(MavenPublication) {
