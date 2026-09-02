@@ -33,7 +33,7 @@ public final class Cameras {
                 .rotateX((float) Math.toRadians(pitchDegrees))
                 .rotateY((float) Math.toRadians(yawDegrees + 180.0f));
 
-        return new Viewport(new SimpleFrustum(new FrustumIntersection(matrix)), new Vector3d(x, y, z));
+        return new Viewport(new SimpleFrustum(new FrustumIntersection(matrix)), new Vector3d(x, y, z), matrix);
     }
 
     public static Viewport viewport(double x, double y, double z, int renderDistance) {
