@@ -18,8 +18,8 @@ package grondag.bitraster;
 
 import java.util.Arrays;
 
-import static grondag.bitraster.Constants.MIN_SIZE_BITS;
-import static grondag.bitraster.Constants.MAX_SIZE_BITS;
+import static grondag.bitraster.Constants.MIN_SIZE_TILES;
+import static grondag.bitraster.Constants.MAX_SIZE_TILES;
 import static grondag.bitraster.Constants.PRECISE_PIXEL_CENTER;
 import static grondag.bitraster.Constants.BOUNDS_IN;
 import static grondag.bitraster.Constants.BOUNDS_OUTSIDE_OR_TOO_SMALL;
@@ -130,8 +130,6 @@ import static grondag.bitraster.Constants.EVENT_0_LEFT;
 import static grondag.bitraster.Constants.TILE_PIXEL_INDEX_MASK;
 import static grondag.bitraster.Constants.A_ZERO;
 import static grondag.bitraster.Constants.A_POSITIVE;
-import static grondag.bitraster.Constants.IDX_EX0;
-import static grondag.bitraster.Constants.IDX_FX0;
 import static grondag.bitraster.Constants.PRECISION_BITS;
 import static grondag.bitraster.Constants.PV_PX;
 import static grondag.bitraster.Constants.PV_PY;
@@ -155,9 +153,9 @@ public abstract class AbstractRasterizer {
 	float offsetX, offsetY, offsetZ;
 	final int[] vertexData = new int[VERTEX_DATA_LENGTH];
 	// CELERITAS: buffer geometry is per instance so each axis can follow render distance and field of view.
-	// The hot loops use only shifts and masks with these, which measured no slower than folded constants.
-	int widthBits, heightBits;
-	int tileWidthBits, tileWidthMask, tileCount;
+	// Widths need not be powers of two: rows are addressed by multiplication, which measured no slower than
+	// the shifts and masks it replaced, and it lets an axis be sized to its requirement instead of double it.
+	int tileWidth, tileHeight, tileCount;
 	int pixelWidth, pixelHeight, lastPixelX, lastPixelY, halfPixelWidth, halfPixelHeight;
 	int preciseWidth, preciseHeight, halfPreciseWidth, halfPreciseHeight, preciseWidthClamp, preciseHeightClamp;
 
@@ -166,6 +164,14 @@ public abstract class AbstractRasterizer {
 
 	/** One bit per tile, set once the tile is fully covered, so scans can skip covered runs 64 tiles at a time. */
 	long[] fullBits;
+
+	/**
+	 * One bit per cell of 8x8 tiles in each cell row, set once anything is drawn in the cell. A box whose
+	 * tiles lie in untouched cells alone cannot be occluded, and {@link #touchedVersion} changes whenever a
+	 * cell is first touched, so a caller can cache that verdict and revalidate it with one compare.
+	 */
+	int[] touchedCellRows;
+	int touchedVersion;
 	final EventFiller[] EVENT_FILLERS = new EventFiller[0x1000];
 
 	/** Bounds of current triangle - pixel coordinates. */
@@ -184,13 +190,15 @@ public abstract class AbstractRasterizer {
 	/** Inclusive range of tile columns fully covered by the quad on every row of the current band; empty when first > last. */
 	protected int bandInnerFirst, bandInnerLast;
 
+	/** Tile columns of the widest row of the current band; tiles outside them are untouched by the polygon. */
+	protected int bandOuterFirst, bandOuterLast;
+
 	/** Per-edge intercept at y = 0 and step per pixel row, 20-bit fixed point. See {@link #prepareEvents}. */
 	protected boolean edgesReady;
 	protected final long[] edgeX0 = new long[6];
 	protected final long[] edgeStep = new long[6];
 
 	/** Vertex-data slot of each edge of the current polygon, in order. */
-	private static final int[] EDGE_SLOTS = { IDX_AX0, IDX_BX0, IDX_CX0, IDX_DX0, IDX_EX0, IDX_FX0 };
 
 	/**
 	 * True when the current polygon was set up by {@link #preparePolygonNoClip} and its events come from the
@@ -198,18 +206,27 @@ public abstract class AbstractRasterizer {
 	 */
 	protected boolean genericEvents;
 
+	/** Vertices of the polygon set up by {@link #preparePolygonNoClip}, whose edges are classified on demand. */
+	private int[] polyVertices;
+	private int polyCount;
+
+	/** First and last pixel rows whose centres lie within the current polygon's vertical extent. */
+	private int polyMinRow, polyMaxRow;
+
 	/**
 	 * True while testing: the polygon is grown by one pixel on every side so a visible strip thinner than the
 	 * pixel pitch, which pixel-centre sampling would miss, still reaches a sampled pixel. Drawing never dilates,
 	 * or abutting occluders would double-cover and hide the seams between them.
 	 */
 	protected boolean dilate;
-	private final int[] leftEdges = new int[6];
-	private final int[] rightEdges = new int[6];
-	private final int[] flatPositions = new int[6];
-	private final int[] flatSlots = new int[6];
-	private int leftCount, rightCount, flatCount;
-	private final long[] leftX0 = new long[3], leftStep = new long[3], rightX0 = new long[3], rightStep = new long[3];
+	/**
+	 * The current polygon's left and right edge chains in ascending row order: intercept at row zero and step
+	 * per row in 20-bit fixed point, and the last pixel row on which the edge is the one that bounds the span.
+	 */
+	private int leftCount, rightCount;
+	private final long[] leftX0 = new long[6], leftStep = new long[6], rightX0 = new long[6], rightStep = new long[6];
+	private final int[] leftEnd = new int[6], rightEnd = new int[6];
+	private final int[] chainEdges = new int[6];
 
 	{
 		EVENT_FILLERS[EVENT_0123_RRRR] = () -> {
@@ -650,40 +667,38 @@ public abstract class AbstractRasterizer {
 		};
 	}
 
-	AbstractRasterizer(int widthBits, int heightBits) {
-		resize(widthBits, heightBits);
+	AbstractRasterizer(int tileWidth, int tileHeight) {
+		resize(tileWidth, tileHeight);
 	}
 
-	/** {@return the buffer width as a power of two of tiles; pixels are eight times that} */
-	public final int widthBits() {
-		return widthBits;
+	/** {@return the buffer width in tiles; pixels are eight times that} */
+	public final int tileWidth() {
+		return tileWidth;
 	}
 
-	/** {@return the buffer height as a power of two of tiles; pixels are eight times that} */
-	public final int heightBits() {
-		return heightBits;
+	/** {@return the buffer height in tiles; pixels are eight times that} */
+	public final int tileHeight() {
+		return tileHeight;
 	}
 
 	/**
-	 * Sets the buffer to {@code 8 << widthBits} by {@code 8 << heightBits} pixels, reallocating and clearing it
+	 * Sets the buffer to {@code 8 * tileWidth} by {@code 8 * tileHeight} pixels, reallocating and clearing it
 	 * if the size changed. Safe between frames only: the current polygon and scene contents are discarded.
 	 */
-	public final void resize(int widthBits, int heightBits) {
-		if (widthBits < MIN_SIZE_BITS || widthBits > MAX_SIZE_BITS || heightBits < MIN_SIZE_BITS || heightBits > MAX_SIZE_BITS) {
-			throw new IllegalArgumentException("unsupported buffer size bits " + widthBits + "x" + heightBits);
+	public final void resize(int tileWidth, int tileHeight) {
+		if (tileWidth < MIN_SIZE_TILES || tileWidth > MAX_SIZE_TILES || tileHeight < MIN_SIZE_TILES || tileHeight > MAX_SIZE_TILES) {
+			throw new IllegalArgumentException("unsupported buffer size in tiles " + tileWidth + "x" + tileHeight);
 		}
 
-		if (this.widthBits == widthBits && this.heightBits == heightBits && tiles != null) {
+		if (this.tileWidth == tileWidth && this.tileHeight == tileHeight && tiles != null) {
 			return;
 		}
 
-		this.widthBits = widthBits;
-		this.heightBits = heightBits;
-		tileWidthBits = widthBits;
-		tileWidthMask = (1 << widthBits) - 1;
-		tileCount = 1 << (widthBits + heightBits);
-		pixelWidth = 1 << (widthBits + TILE_AXIS_SHIFT);
-		pixelHeight = 1 << (heightBits + TILE_AXIS_SHIFT);
+		this.tileWidth = tileWidth;
+		this.tileHeight = tileHeight;
+		tileCount = tileWidth * tileHeight;
+		pixelWidth = tileWidth << TILE_AXIS_SHIFT;
+		pixelHeight = tileHeight << TILE_AXIS_SHIFT;
 		lastPixelX = pixelWidth - 1;
 		lastPixelY = pixelHeight - 1;
 		halfPixelWidth = pixelWidth >> 1;
@@ -698,17 +713,130 @@ public abstract class AbstractRasterizer {
 
 		eventData = new int[pixelHeight * 2];
 		tiles = new long[tileCount];
-		fullBits = new long[tileCount >> 6];
+		fullBits = new long[(tileCount + 63) >> 6];
+		touchedCellRows = new int[(tileHeight + CELL_TILE_MASK) >> CELL_TILE_SHIFT];
 	}
 
 	/** Marks every pixel clear. */
 	final void clear() {
 		Arrays.fill(tiles, 0L);
 		Arrays.fill(fullBits, 0L);
+		Arrays.fill(touchedCellRows, 0);
+		touchedVersion++;
+	}
+
+	/** Cells of the touched map are this many tiles square; 256 tiles across fit one int of cell bits. */
+	static final int CELL_TILE_SHIFT = 3;
+	static final int CELL_TILE_MASK = (1 << CELL_TILE_SHIFT) - 1;
+
+	/** Bits of the cells spanning tile columns {@code first..last} inclusive. */
+	private static int cellMask(int first, int last) {
+		return (-1 >>> (31 - (last >> CELL_TILE_SHIFT))) & (-1 << (first >> CELL_TILE_SHIFT));
+	}
+
+	/** Records that the tiles {@code first..last} of tile row {@code tileY} may have been drawn into. */
+	private void markTouched(int tileY, int first, int last) {
+		final int[] rows = touchedCellRows;
+		final int cellY = tileY >> CELL_TILE_SHIFT;
+		final int mask = cellMask(first, last);
+		final int row = rows[cellY];
+
+		if ((row & mask) != mask) {
+			rows[cellY] = row | mask;
+			touchedVersion++;
+		}
+	}
+
+	/** Changes whenever a cell of the touched map is first drawn into; see {@link #isTileBoxUntouched}. */
+	public final int touchedVersion() {
+		return touchedVersion;
+	}
+
+	/** True if nothing has been drawn in any cell overlapping the given inclusive tile bounds. */
+	public final boolean isTileBoxUntouched(int packedTileBounds) {
+		final int[] rows = touchedCellRows;
+		final int mask = cellMask(packedTileBounds & 0xFF, (packedTileBounds >>> 16) & 0xFF);
+		final int lastCellY = ((packedTileBounds >>> 24) & 0xFF) >> CELL_TILE_SHIFT;
+
+		for (int cellY = ((packedTileBounds >>> 8) & 0xFF) >> CELL_TILE_SHIFT; cellY <= lastCellY; cellY++) {
+			if ((rows[cellY] & mask) != 0) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/** Result of {@link #boxTileBounds} for a box that reaches the near plane or lies wholly off screen. */
+	public static final long NO_TILE_BOUNDS = -1L;
+
+	/** Set in a {@link #boxTileBounds} result when every point of the box projects on screen. */
+	public static final long TILE_BOUNDS_ON_SCREEN = 1L << 32;
+
+	/**
+	 * Inclusive tile bounds of the screen rectangle around a camera-relative box, packed as x0, y0, x1, y1 in
+	 * successive bytes of the low word, grown by a pixel and clamped to the screen. This rectangle contains the
+	 * projection of every point in the box, so every polygon a box inside it is tested with. The result carries
+	 * {@link #TILE_BOUNDS_ON_SCREEN} when no clamping was needed, so that a box inside it is on screen too.
+	 * {@link #NO_TILE_BOUNDS} if any corner is behind the near plane or the whole box is off screen.
+	 */
+	final long boxTileBounds(float fx, float fy, float fz, float ex, float ey, float ez) {
+		final float bx = m00 * fx + m01 * fy + m02 * fz + m03;
+		final float by = m10 * fx + m11 * fy + m12 * fz + m13;
+		final float bz = m20 * fx + m21 * fy + m22 * fz + m23;
+		final float bw = m30 * fx + m31 * fy + m32 * fz + m33;
+
+		final float dxx = m00 * ex, dxy = m10 * ex, dxz = m20 * ex, dxw = m30 * ex;
+		final float dyx = m01 * ey, dyy = m11 * ey, dyz = m21 * ey, dyw = m31 * ey;
+		final float dzx = m02 * ez, dzy = m12 * ez, dzz = m22 * ez, dzw = m32 * ez;
+
+		float minX = Float.POSITIVE_INFINITY, maxX = Float.NEGATIVE_INFINITY;
+		float minY = Float.POSITIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
+
+		for (int corner = 0; corner < 8; corner++) {
+			float x = bx, y = by, z = bz, w = bw;
+
+			if ((corner & 4) != 0) { x += dxx; y += dxy; z += dxz; w += dxw; }
+			if ((corner & 2) != 0) { x += dyx; y += dyy; z += dyz; w += dyw; }
+			if ((corner & 1) != 0) { x += dzx; y += dzy; z += dzz; w += dzw; }
+
+			// same acceptance as needsNearClip
+			if (!(w > 0 && z > 0 && z <= w)) {
+				return NO_TILE_BOUNDS;
+			}
+
+			final float iw = 1f / w;
+			final float sx = x * iw;
+			final float sy = y * iw;
+			if (sx < minX) minX = sx;
+			if (sx > maxX) maxX = sx;
+			if (sy < minY) minY = sy;
+			if (sy > maxY) maxY = sy;
+		}
+
+		// same acceptance as isProjectedPointClear, so that every point of the box passes it
+		final long onScreen = (minX >= -1f && maxX < 1f && minY >= -1f && maxY < 1f) ? TILE_BOUNDS_ON_SCREEN : 0L;
+
+		// to pixels, with a pixel of margin over the rounding of the polygon path and the test dilation
+		final float px0 = (minX + 1f) * halfPixelWidth - 1f;
+		final float px1 = (maxX + 1f) * halfPixelWidth + 1f;
+		final float py0 = (minY + 1f) * halfPixelHeight - 1f;
+		final float py1 = (maxY + 1f) * halfPixelHeight + 1f;
+
+		if (!(px1 >= 0f && py1 >= 0f && px0 <= lastPixelX && py0 <= lastPixelY)) {
+			return NO_TILE_BOUNDS;
+		}
+
+		final int tx0 = Math.max(0, (int) px0) >> TILE_AXIS_SHIFT;
+		final int ty0 = Math.max(0, (int) py0) >> TILE_AXIS_SHIFT;
+		final int tx1 = Math.min(lastPixelX, (int) px1) >> TILE_AXIS_SHIFT;
+		final int ty1 = Math.min(lastPixelY, (int) py1) >> TILE_AXIS_SHIFT;
+
+		return onScreen | (tx0 | (ty0 << 8) | (tx1 << 16) | (ty1 << 24));
 	}
 
 	final int tileIndexFromPixelXY(int x, int y) {
-		return (x >>> TILE_AXIS_SHIFT) | ((y >>> TILE_AXIS_SHIFT) << tileWidthBits);
+		return (x >>> TILE_AXIS_SHIFT) + ((y >>> TILE_AXIS_SHIFT) * tileWidth);
 	}
 
 	/** Loads the scene matrix; regions are then positioned with {@link #setRegionOffset}. */
@@ -718,6 +846,37 @@ public abstract class AbstractRasterizer {
 		m10 = m.a10f(); m11 = m.a11f(); m12 = m.a12f(); m13 = m.a13f();
 		m20 = m.a20f(); m21 = m.a21f(); m22 = m.a22f(); m23 = m.a23f();
 		m30 = m.a30f(); m31 = m.a31f(); m32 = m.a32f(); m33 = m.a33f();
+
+		final float[] step = sectionStep;
+		step[0] = 16f * m00; step[1] = 16f * m10; step[2] = 16f * m30;
+		step[3] = 16f * m01; step[4] = 16f * m11; step[5] = 16f * m31;
+		step[6] = 16f * m02; step[7] = 16f * m12; step[8] = 16f * m32;
+	}
+
+	/**
+	 * Clip-space change in x, y and w per section along each world axis, as three triples. Clip space is
+	 * affine in world space, so a section centre is a base point plus whole steps, and whether it lies on
+	 * screen is a comparison of x and y against w with no divide.
+	 */
+	final float[] sectionStep = new float[9];
+
+	/** Writes the clip-space x, y and w of a camera-relative point. */
+	final void clipPoint(float fx, float fy, float fz, float[] out, int offset) {
+		out[offset] = m00 * fx + m01 * fy + m02 * fz + m03;
+		out[offset + 1] = m10 * fx + m11 * fy + m12 * fz + m13;
+		out[offset + 2] = m30 * fx + m31 * fy + m32 * fz + m33;
+	}
+
+	/**
+	 * True if the section centre {@code i, j, k} sections from the given clip-space base point is on screen
+	 * by the same acceptance as {@link #isProjectedPointClear}. The base must be in front of the near plane.
+	 */
+	final boolean isSectionCenterOnScreen(float[] base, int offset, int i, int j, int k) {
+		final float[] step = sectionStep;
+		final float x = base[offset] + i * step[0] + j * step[3] + k * step[6];
+		final float y = base[offset + 1] + i * step[1] + j * step[4] + k * step[7];
+		final float w = base[offset + 2] + i * step[2] + j * step[5] + k * step[8];
+		return w > 0 && x >= -w && x < w && y >= -w && y < w;
 	}
 
 	/** @param x region origin relative to the camera, in {@link Constants#CAMERA_PRECISION_BITS} fixed point */
@@ -729,7 +888,7 @@ public abstract class AbstractRasterizer {
 	}
 
 	final void copyFrom(AbstractRasterizer source) {
-		resize(source.widthBits, source.heightBits);
+		resize(source.tileWidth, source.tileHeight);
 		setMatrix(source.mvpMatrix);
 		offsetX = source.offsetX;
 		offsetY = source.offsetY;
@@ -737,13 +896,13 @@ public abstract class AbstractRasterizer {
 		System.arraycopy(source.vertexData, 0, vertexData, 0, VERTEX_DATA_LENGTH);
 		System.arraycopy(source.eventData, 0, eventData, 0, eventData.length);
 		System.arraycopy(source.tiles, 0, tiles, 0, tileCount);
-		System.arraycopy(source.fullBits, 0, fullBits, 0, tileCount >> 6);
+		System.arraycopy(source.fullBits, 0, fullBits, 0, fullBits.length);
 	}
 
 	// CELERITAS: work counters for RasterStatsReport. STATS is a constant so the JIT drops the increments when off.
 	public static final boolean STATS = Boolean.getBoolean("bitraster.stats");
 	public static long STAT_D_NOOP, STAT_D_RANGE0, STAT_D_RANGE1, STAT_D_RANGE2, STAT_D_RANGE3;
-	public static long STAT_T_EMPTY, STAT_T_INNER, STAT_T_COVER, STAT_T_HIDDEN, STAT_D_INNER, STAT_D_COVER;
+	public static long STAT_T_EMPTY, STAT_T_INNER, STAT_T_COVER, STAT_T_HIDDEN, STAT_T_VERTEX, STAT_T_BOX_HIDDEN, STAT_D_INNER, STAT_D_COVER;
 	public static long STAT_DRAW_QUADS, STAT_TEST_QUADS, STAT_TEST_TILES, STAT_EVENT_ROWS, STAT_DRAW_CALLS, STAT_TEST_CALLS;
 
 	final void drawQuad(int v0, int v1, int v2, int v3) {
@@ -791,10 +950,10 @@ public abstract class AbstractRasterizer {
 		final long[] fullBits = this.fullBits;
 
 		for (int tileY = minTileY; tileY <= maxTileY; tileY++) {
-			final int rowBase = tileY << tileWidthBits;
+			final int rowBase = tileY * tileWidth;
 			final int last = rowBase + maxTileX;
 			boolean populated = false;
-			int innerFirst = 0, innerLast = -1;
+			int innerFirst = 0, innerLast = -1, outerFirst = 0, outerLast = -1;
 
 			for (int tileIndex = rowBase + minTileX; tileIndex <= last; tileIndex++) {
 				// jump to the next tile that is not already fully covered
@@ -826,6 +985,8 @@ public abstract class AbstractRasterizer {
 					populated = true;
 					innerFirst = rowBase + bandInnerFirst;
 					innerLast = rowBase + bandInnerLast;
+					outerFirst = rowBase + bandOuterFirst;
+					outerLast = rowBase + bandOuterLast;
 				}
 
 				// interior tiles are fully covered by the quad, and this one is not fully drawn
@@ -834,7 +995,15 @@ public abstract class AbstractRasterizer {
 					return true;
 				}
 
-				if ((~word & computeTileCoverage(tileIndex)) != 0) {
+				// outside the band's widest row the polygon covers nothing
+				if (tileIndex < outerFirst) {
+					tileIndex = outerFirst - 1;
+					continue;
+				} else if (tileIndex > outerLast) {
+					break;
+				}
+
+				if ((~word & computeTileCoverage(tileIndex - rowBase)) != 0) {
 					if (STATS) STAT_T_COVER++;
 					return true;
 				}
@@ -869,7 +1038,7 @@ public abstract class AbstractRasterizer {
 		final long[] tiles = this.tiles;
 
 		for (int tileY = minTileY; tileY <= maxTileY; tileY++) {
-			final int rowBase = tileY << tileWidthBits;
+			final int rowBase = tileY * tileWidth;
 			boolean populated = false;
 
 			for (int tileX = minTileX; tileX <= maxTileX; tileX++) {
@@ -885,7 +1054,7 @@ public abstract class AbstractRasterizer {
 					populated = true;
 				}
 
-				if ((word & computeTileCoverage(tileIndex)) != 0) {
+				if ((word & computeTileCoverage(tileIndex - rowBase)) != 0) {
 					return true;
 				}
 			}
@@ -902,10 +1071,10 @@ public abstract class AbstractRasterizer {
 		final long[] tiles = this.tiles;
 		final long[] fullBits = this.fullBits;
 		for (int tileY = minTileY; tileY <= maxTileY; tileY++) {
-			final int rowBase = tileY << tileWidthBits;
+			final int rowBase = tileY * tileWidth;
 			final int last = rowBase + maxTileX;
 			boolean populated = false;
-			int innerFirst = 0, innerLast = -1;
+			int innerFirst = 0, innerLast = -1, outerFirst = 0, outerLast = -1;
 
 			for (int tileIndex = rowBase + minTileX; tileIndex <= last; tileIndex++) {
 				// jump to the next tile that is not already fully covered
@@ -927,19 +1096,38 @@ public abstract class AbstractRasterizer {
 					populateBand(tileY);
 					populated = true;
 					innerFirst = rowBase + bandInnerFirst;
-					innerLast = rowBase + bandInnerLast;
+					innerLast = Math.min(last, rowBase + bandInnerLast);
+					outerFirst = rowBase + bandOuterFirst;
+					outerLast = Math.min(last, rowBase + bandOuterLast);
+
+					final int firstDrawn = Math.max(tileIndex, outerFirst) - rowBase;
+					final int lastDrawn = outerLast - rowBase;
+
+					if (firstDrawn <= lastDrawn) {
+						markTouched(tileY, firstDrawn, lastDrawn);
+					}
 				}
 
-				final long word;
+				// outside the band's widest row the polygon covers nothing
+				if (tileIndex < outerFirst) {
+					tileIndex = outerFirst - 1;
+					continue;
+				} else if (tileIndex > outerLast) {
+					break;
+				}
 
 				if (tileIndex >= innerFirst && tileIndex <= innerLast) {
-					if (STATS) STAT_D_INNER++;
-					word = -1L;
-				} else {
-					if (STATS) STAT_D_COVER++;
-					word = tiles[tileIndex] | computeTileCoverage(tileIndex);
+					// every tile through the end of the interior run is covered on all rows; filling the ones
+					// already full again is harmless and cheaper than testing them one by one
+					if (STATS) STAT_D_INNER += innerLast - tileIndex + 1;
+					Arrays.fill(tiles, tileIndex, innerLast + 1, -1L);
+					markFull(fullBits, tileIndex, innerLast);
+					tileIndex = innerLast;
+					continue;
 				}
 
+				if (STATS) STAT_D_COVER++;
+				final long word = tiles[tileIndex] | computeTileCoverage(tileIndex - rowBase);
 				tiles[tileIndex] = word;
 
 				if (word == -1L) {
@@ -949,6 +1137,26 @@ public abstract class AbstractRasterizer {
 		}
 
 		if (STATS && !edgesReady) STAT_D_NOOP++;
+	}
+
+	/** Sets the full bits of tiles {@code from} through {@code to} inclusive. */
+	private static void markFull(long[] fullBits, int from, int to) {
+		final int firstWord = from >> 6;
+		final int lastWord = to >> 6;
+		final long head = -1L << (from & 63);
+		final long tail = -1L >>> (63 - (to & 63));
+
+		if (firstWord == lastWord) {
+			fullBits[firstWord] |= head & tail;
+		} else {
+			fullBits[firstWord] |= head;
+
+			for (int w = firstWord + 1; w < lastWord; w++) {
+				fullBits[w] = -1L;
+			}
+
+			fullBits[lastWord] |= tail;
+		}
 	}
 
 	abstract int prepareBounds(int v0, int v1, int v2, int v3);
@@ -1282,6 +1490,14 @@ public abstract class AbstractRasterizer {
 		cx[7] = cx[6] + dzx; cy[7] = cy[6] + dzy; cz[7] = cz[6] + dzz; cw[7] = cw[6] + dzw;
 	}
 
+	/**
+	 * {@link Math#round(float)} exactly, via the floor intrinsic: the double sum is exact, so the tie and the
+	 * 0.49999997f cases come out the same, without the library call the JIT may otherwise emit.
+	 */
+	static int roundToInt(float v) {
+		return (int) Math.floor(v + 0.5);
+	}
+
 	/** Shared tail of {@link #isPointClear}: normalized device position to pixel to tile bit. */
 	final boolean isProjectedPointClear(float tx, float ty, float iw) {
 		final float sx = tx * iw;
@@ -1299,7 +1515,7 @@ public abstract class AbstractRasterizer {
 			return false;
 		}
 
-		final int tileIndex = (px >> TILE_AXIS_SHIFT) | ((py >> TILE_AXIS_SHIFT) << tileWidthBits);
+		final int tileIndex = (px >> TILE_AXIS_SHIFT) + ((py >> TILE_AXIS_SHIFT) * tileWidth);
 
 		return (tiles[tileIndex] & (1L << (((py & TILE_PIXEL_INDEX_MASK) << TILE_AXIS_SHIFT) | (px & TILE_PIXEL_INDEX_MASK)))) == 0;
 	}
@@ -1319,65 +1535,35 @@ public abstract class AbstractRasterizer {
 		}
 	}
 
-	long computeTileCoverage(int tileIndex) {
+	/**
+	 * Coverage of the tile in the given column of the band last passed to {@link #populateBand}. Each row's
+	 * bits are the row's span clipped to the tile: shifts clamped to eight give an empty byte when the span
+	 * misses the tile on that side, so no row needs a branch and the eight rows overlap in the pipeline.
+	 */
+	long computeTileCoverage(int tileX) {
 		final int[] data = eventData;
-		final int tileFirstX = (tileIndex & tileWidthMask) << TILE_AXIS_SHIFT;
+		final int tileFirstX = tileX << TILE_AXIS_SHIFT;
 		final int tileLastX = tileFirstX + 7;
 
-		// +1 to left shift because events are in pairs
-		final int baseEventIndex = (tileIndex >> tileWidthBits) << (TILE_AXIS_SHIFT + 1);
-		long mask = 0;
-		// shift left or right, > 7 means no coverage
-		int l, r;
+		// events are in pairs, so the band's first row is at twice its pixel row
+		final int b = eventY0 << 1;
 
-		if ((l = data[baseEventIndex] - tileFirstX) < 8 && (r = tileLastX - data[baseEventIndex + 1]) < 8) {
-			mask = (l < 0 ? 0xFFL : 0xFFL << l) & (r < 0 ? 0xFFL : 0xFFL >>> r);
-		}
+		return rowCoverage(data[b], data[b + 1], tileFirstX, tileLastX)
+				| rowCoverage(data[b + 2], data[b + 3], tileFirstX, tileLastX) << 8
+				| rowCoverage(data[b + 4], data[b + 5], tileFirstX, tileLastX) << 16
+				| rowCoverage(data[b + 6], data[b + 7], tileFirstX, tileLastX) << 24
+				| rowCoverage(data[b + 8], data[b + 9], tileFirstX, tileLastX) << 32
+				| rowCoverage(data[b + 10], data[b + 11], tileFirstX, tileLastX) << 40
+				| rowCoverage(data[b + 12], data[b + 13], tileFirstX, tileLastX) << 48
+				| rowCoverage(data[b + 14], data[b + 15], tileFirstX, tileLastX) << 56;
+	}
 
-		if ((l = data[baseEventIndex + 14] - tileFirstX) < 8 && (r = tileLastX - data[baseEventIndex + 15]) < 8) {
-			mask |= ((l < 0 ? 0xFF00000000000000L : 0xFF00000000000000L << l) & (r < 0 ? 0xFF00000000000000L : 0xFF00000000000000L >>> r));
-		}
-
-		// Early exit when full coverage is detected
-		if (mask == 0xFF000000000000FFL) {
-			return -1L;
-		}
-
-		if ((l = data[baseEventIndex + 2] - tileFirstX) < 8 && (r = tileLastX - data[baseEventIndex + 3]) < 8) {
-			mask |= ((l < 0 ? 0xFF00L : 0xFF00L << l) & (r < 0 ? 0xFF00L : 0xFF00L >>> r));
-		}
-
-		if ((l = data[baseEventIndex + 4] - tileFirstX) < 8 && (r = tileLastX - data[baseEventIndex + 5]) < 8) {
-			mask |= ((l < 0 ? 0xFF0000L : 0xFF0000L << l) & (r < 0 ? 0xFF0000L : 0xFF0000L >>> r));
-		}
-
-		if ((l = data[baseEventIndex + 6] - tileFirstX) < 8 && (r = tileLastX - data[baseEventIndex + 7]) < 8) {
-			mask |= ((l < 0 ? 0xFF000000L : 0xFF000000L << l) & (r < 0 ? 0xFF000000L : 0xFF000000L >>> r));
-		}
-
-		if ((l = data[baseEventIndex + 8] - tileFirstX) < 8 && (r = tileLastX - data[baseEventIndex + 9]) < 8) {
-			mask |= ((l < 0 ? 0xFF00000000L : 0xFF00000000L << l) & (r < 0 ? 0xFF00000000L : 0xFF00000000L >>> r));
-		}
-
-		if ((l = data[baseEventIndex + 10] - tileFirstX) < 8 && (r = tileLastX - data[baseEventIndex + 11]) < 8) {
-			mask |= ((l < 0 ? 0xFF0000000000L : 0xFF0000000000L << l) & (r < 0 ? 0xFF0000000000L : 0xFF0000000000L >>> r));
-		}
-
-		if ((l = data[baseEventIndex + 12] - tileFirstX) < 8 && (r = tileLastX - data[baseEventIndex + 13]) < 8) {
-			mask |= ((l < 0 ? 0xFF000000000000L : 0xFF000000000000L << l) & (r < 0 ? 0xFF000000000000L : 0xFF000000000000L >>> r));
-		}
-
-		//long bMask = computeTileCoverageB(tileIndex);
-		//
-		//if (bMask != mask) {
-		//	System.out.println("Prior");
-		//	Util.printMask(mask);
-		//	System.out.println("New");
-		//	Util.printMask(bMask);
-		//	computeTileCoverageB(tileIndex);
-		//}
-
-		return mask;
+	/** Bits of one tile row covered by the span {@code left..right} inclusive, in the low byte. */
+	private static long rowCoverage(int left, int right, int tileFirstX, int tileLastX) {
+		// pixels cut off the left and right of the tile, clamped to 0..8; 8 empties the byte
+		final int l = Math.min(Math.max(left - tileFirstX, 0), 8);
+		final int r = Math.min(Math.max(tileLastX - right, 0), 8);
+		return (0xFFL << l) & (0xFFL >>> r);
 	}
 
 	public boolean isPixelClear(int x, int y) {
@@ -1559,7 +1745,11 @@ public abstract class AbstractRasterizer {
 		this.genericEvents = false;
 	}
 
-	/** Prepares an unclipped convex polygon of 3..6 projected vertices with consistent winding. */
+	/**
+	 * Prepares an unclipped convex polygon of 3..6 projected vertices with consistent winding. Only the pixel
+	 * bounds are computed here; the edges are prepared by {@link #prepareEdgesGeneric} the first time a
+	 * band needs them, which a test that finds an untouched tile or a draw onto fully covered tiles never does.
+	 */
 	final int preparePolygonNoClip(int[] vertices, int count) {
 		final int[] data = vertexData;
 
@@ -1598,38 +1788,13 @@ public abstract class AbstractRasterizer {
 		maxPixelX = (maxX + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS;
 		maxPixelY = (maxY + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS;
 
-		int leftCount = 0, rightCount = 0, flatCount = 0;
-		int x0 = data[vertices[0] + PV_PX];
-		int y0 = data[vertices[0] + PV_PY];
+		// rows whose centres fall inside [minY, maxY]; the bounds above may overshoot by a row, which is fine
+		// for a scan range but not for deciding which rows the polygon actually spans
+		polyMinRow = minPixelY;
+		polyMaxRow = (maxY - PRECISE_PIXEL_CENTER) >> PRECISION_BITS;
 
-		for (int e = 0; e < count; e++) {
-			final int next = vertices[e + 1 == count ? 0 : e + 1];
-			final int x1 = data[next + PV_PX];
-			final int y1 = data[next + PV_PY];
-			final int slot = EDGE_SLOTS[e];
-			data[slot] = x0;
-			data[slot + 1] = y0;
-			data[slot + 2] = x1;
-			data[slot + 3] = y1;
-
-			final int position = edgePosition(x0, y0, x1, y1);
-
-			if ((position & A_ZERO) != 0) {
-				flatPositions[flatCount] = position;
-				flatSlots[flatCount++] = slot;
-			} else if ((position & A_POSITIVE) != 0) {
-				leftEdges[leftCount++] = e;
-			} else {
-				rightEdges[rightCount++] = e;
-			}
-
-			x0 = x1;
-			y0 = y1;
-		}
-
-		this.leftCount = leftCount;
-		this.rightCount = rightCount;
-		this.flatCount = flatCount;
+		this.polyVertices = vertices;
+		this.polyCount = count;
 		this.genericEvents = true;
 		this.edgesReady = false;
 		return BOUNDS_IN;
@@ -1653,6 +1818,39 @@ public abstract class AbstractRasterizer {
 		drawQuad();
 	}
 
+	/**
+	 * True if the pixel under any on-screen vertex of a projected polygon is clear. A sufficient test only:
+	 * that pixel's centre is within half a pixel of the polygon, which the test dilation reaches except across
+	 * a nearly flat edge, so this can call a polygon visible that the full test would not, never the reverse.
+	 * Costs a few loads and no setup, and settles most sections whose centre is covered but that show at a
+	 * corner, as sections cut by the horizon do.
+	 */
+	final boolean isAnyVertexPixelClear(int[] vertices, int count) {
+		final int[] data = vertexData;
+		final long[] tiles = this.tiles;
+		final int lastPixelX = this.lastPixelX;
+		final int lastPixelY = this.lastPixelY;
+
+		for (int i = 0; i < count; i++) {
+			final int v = vertices[i];
+			final int px = data[v + PV_PX] >> PRECISION_BITS;
+			final int py = data[v + PV_PY] >> PRECISION_BITS;
+
+			if (px < 0 || py < 0 || px > lastPixelX || py > lastPixelY) {
+				continue;
+			}
+
+			final int tileIndex = (px >> TILE_AXIS_SHIFT) + ((py >> TILE_AXIS_SHIFT) * tileWidth);
+
+			if ((tiles[tileIndex] & (1L << (((py & TILE_PIXEL_INDEX_MASK) << TILE_AXIS_SHIFT) | (px & TILE_PIXEL_INDEX_MASK)))) == 0) {
+				if (STATS) STAT_T_VERTEX++;
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	final boolean isPolygonPartiallyClear(int[] vertices, int count) {
 		if (STATS) STAT_TEST_CALLS++;
 		dilate = true;
@@ -1664,7 +1862,55 @@ public abstract class AbstractRasterizer {
 		if (STATS) STAT_TEST_QUADS++;
 
 		dilateBounds();
+
+		if (isSmallPixelBoxCovered()) {
+			if (STATS) STAT_T_BOX_HIDDEN++;
+			return false;
+		}
+
 		return isQuadPartiallyClear();
+	}
+
+	/** Bounding rectangles of at most this many tiles are checked for full coverage before any edge setup. */
+	private static final int COVERED_BOX_MAX_TILES = 16;
+
+	/**
+	 * True if every pixel of the current polygon's bounding rectangle is covered, which hides the polygon
+	 * without preparing its edges. Only tried on small rectangles: a far section's is a few tiles, and
+	 * those are the tests that end hidden, while a near section's would cost more than it could save.
+	 */
+	private boolean isSmallPixelBoxCovered() {
+		final int minTileX = minPixelX >> TILE_AXIS_SHIFT;
+		final int maxTileX = maxPixelX >> TILE_AXIS_SHIFT;
+		final int minTileY = minPixelY >> TILE_AXIS_SHIFT;
+		final int maxTileY = maxPixelY >> TILE_AXIS_SHIFT;
+
+		if ((maxTileX - minTileX + 1) * (maxTileY - minTileY + 1) > COVERED_BOX_MAX_TILES) {
+			return false;
+		}
+
+		final long[] tiles = this.tiles;
+		final int tileWidth = this.tileWidth;
+
+		for (int tileY = minTileY; tileY <= maxTileY; tileY++) {
+			// rows of this tile inside the rectangle, as a mask of whole tile rows
+			final int r0 = tileY == minTileY ? minPixelY & TILE_PIXEL_INDEX_MASK : 0;
+			final int r1 = tileY == maxTileY ? maxPixelY & TILE_PIXEL_INDEX_MASK : 7;
+			final long rowsMask = (-1L << (r0 << TILE_AXIS_SHIFT)) & (-1L >>> ((7 - r1) << TILE_AXIS_SHIFT));
+			final int rowBase = tileY * tileWidth;
+
+			for (int tileX = minTileX; tileX <= maxTileX; tileX++) {
+				final int c0 = tileX == minTileX ? minPixelX & TILE_PIXEL_INDEX_MASK : 0;
+				final int c1 = tileX == maxTileX ? maxPixelX & TILE_PIXEL_INDEX_MASK : 7;
+				final long mask = (((0xFFL << c0) & (0xFFL >>> (7 - c1))) * 0x0101010101010101L) & rowsMask;
+
+				if ((tiles[rowBase + tileX] & mask) != mask) {
+					return false;
+				}
+			}
+		}
+
+		return true;
 	}
 
 	/** Slope and intercept of each non-flat edge of the current quad, in 20-bit fixed point, so bands only step them. */
@@ -1699,76 +1945,195 @@ public abstract class AbstractRasterizer {
 		}
 	}
 
+	/**
+	 * Builds the current polygon's left and right edge chains. With consistent winding an edge's vertical run
+	 * tells its side, and each side's edges run monotonically in y, so each chain is collected in polygon order
+	 * from wherever it starts and then read in ascending row order. An edge bounds the span only on the rows
+	 * whose centres lie within its vertical extent; a nearly flat edge that contains no row centre is dropped,
+	 * and the neighbouring edges are never evaluated outside their own extent. Deferred until a band needs
+	 * it, which a test that finds an untouched tile or a draw onto fully covered tiles never does.
+	 */
 	private void prepareEdgesGeneric() {
-		// a convex hexagon has at most three edges per side; unused slots never win the max/min
-		for (int i = 0; i < 3; i++) {
-			if (i < leftCount) {
-				prepareEdge(leftEdges[i], 0x100000L, leftX0, leftStep, i);
-			} else {
-				leftX0[i] = Long.MIN_VALUE;
-				leftStep[i] = 0;
-			}
-
-			if (i < rightCount) {
-				prepareEdge(rightEdges[i], 0x7FFFFL, rightX0, rightStep, i);
-			} else {
-				rightX0[i] = Long.MAX_VALUE;
-				rightStep[i] = 0;
-			}
-		}
-	}
-
-	private void prepareEdge(int e, long rounding, long[] x0Out, long[] stepOut, int slotOut) {
 		final int[] data = vertexData;
-		final int i = EDGE_SLOTS[e];
-		final int x0 = data[i];
-		final int y0 = data[i + 1];
-		final int dx = data[i + 2] - x0;
+		final int[] vertices = this.polyVertices;
+		final int count = this.polyCount;
 
-		if (dx == 0) {
-			stepOut[slotOut] = 0;
-			x0Out[slotOut] = (long) ((x0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-		} else {
-			final long n = (long) ((double) (((long) dx) << 16) / (data[i + 3] - y0));
-			stepOut[slotOut] = n << PRECISION_BITS;
-			x0Out[slotOut] = ((long) x0 << 16) - n * y0 + rounding;
+		// which edges descend in polygon order; the rest ascend or are flat
+		int descending = 0;
+		int y0 = data[vertices[0] + PV_PY];
+
+		for (int e = 0; e < count; e++) {
+			final int y1 = data[vertices[e + 1 == count ? 0 : e + 1] + PV_PY];
+
+			if (y1 < y0) {
+				descending |= 1 << e;
+			} else if (y1 == y0) {
+				// flat edges belong to neither chain; they only ever join two sloped edges
+				descending |= 1 << (e + 8);
+			}
+
+			y0 = y1;
 		}
+
+		final int flat = descending >>> 8;
+		final int all = (1 << count) - 1;
+		descending &= all;
+		leftCount = prepareChain(descending, true, leftX0, leftStep, leftEnd);
+		rightCount = prepareChain(all & ~descending & ~flat, false, rightX0, rightStep, rightEnd);
 	}
 
-	/** Band filler for polygons set up by {@link #preparePolygonNoClip}. */
+	/**
+	 * Emits the edges in {@code members}, which form one contiguous run around the polygon, in ascending row
+	 * order. Left chains descend in polygon order, so they are read backwards.
+	 */
+	private int prepareChain(int members, boolean left, long[] x0Out, long[] stepOut, int[] endOut) {
+		final int[] data = vertexData;
+		final int[] vertices = this.polyVertices;
+		final int count = this.polyCount;
+		final int[] chain = this.chainEdges;
+
+		if (members == 0) {
+			return 0;
+		}
+
+		// the run starts at a member whose predecessor is not one; a run of every edge is impossible
+		final int predecessors = ((members << 1) | (members >>> (count - 1))) & ((1 << count) - 1);
+		int start = Integer.numberOfTrailingZeros(members & ~predecessors);
+		int chained = 0;
+
+		for (int e = start; (members & (1 << e)) != 0; ) {
+			chain[chained++] = e;
+
+			if (++e == count) {
+				e = 0;
+			}
+		}
+
+		int emitted = 0;
+
+		for (int i = 0; i < chained; i++) {
+			final int e = chain[left ? chained - 1 - i : i];
+			final int v0 = vertices[e];
+			final int v1 = vertices[e + 1 == count ? 0 : e + 1];
+			final int ex0 = data[v0 + PV_PX], ey0 = data[v0 + PV_PY];
+			final int ex1 = data[v1 + PV_PX], ey1 = data[v1 + PV_PY];
+			final int yLow = Math.min(ey0, ey1), yHigh = Math.max(ey0, ey1);
+
+			// rows whose centres lie within the edge; a nearly flat edge may hold none
+			final int rowLow = (yLow + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS;
+			final int rowHigh = (yHigh - PRECISE_PIXEL_CENTER) >> PRECISION_BITS;
+
+			if (rowLow > rowHigh) {
+				continue;
+			}
+
+			final int dx = ex1 - ex0;
+
+			if (dx == 0) {
+				stepOut[emitted] = 0;
+				x0Out[emitted] = (long) ((ex0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
+			} else {
+				// exact for these magnitudes and far cheaper than a 64-bit integer divide
+				final long n = (long) ((double) (((long) dx) << 16) / (ey1 - ey0));
+				stepOut[emitted] = n << PRECISION_BITS;
+				// left edges round up; right edges lose the tie
+				x0Out[emitted] = ((long) ex0 << 16) - n * ey0 + (left ? 0x100000L : 0x7FFFFL);
+			}
+
+			endOut[emitted++] = rowHigh;
+		}
+
+		return emitted;
+	}
+
+	/**
+	 * Band filler for polygons set up by {@link #preparePolygonNoClip}. Rows outside the polygon's vertical
+	 * extent are empty; every other row's span runs from the left chain's edge for that row to the right
+	 * chain's. Under {@link #dilate} the rows just past either end take the end row's span, grown like every
+	 * row by the dilation. The band's interior and extent tile ranges are gathered in the same pass.
+	 */
 	private void populateBandGeneric(int y0) {
 		final int[] eventData = this.eventData;
 		final long[] leftX0 = this.leftX0;
 		final long[] leftStep = this.leftStep;
+		final int[] leftEnd = this.leftEnd;
 		final long[] rightX0 = this.rightX0;
 		final long[] rightStep = this.rightStep;
+		final int[] rightEnd = this.rightEnd;
+		final int lastLeft = leftCount - 1;
+		final int lastRight = rightCount - 1;
+		final int grow = dilate ? TEST_DILATION_PIXELS : 0;
+		final int rowMin = polyMinRow;
+		final int rowMax = polyMaxRow;
+		final int firstRow = rowMin - grow;
+		final int lastRow = rowMax + grow;
+		final int emptyLeft = pixelWidth;
+		final int screenRight = lastPixelX;
 
-		final long la = leftStep[0], lb = leftStep[1], lc = leftStep[2];
-		final long ra = rightStep[0], rb = rightStep[1], rc = rightStep[2];
-		long lax = leftX0[0] + la * y0, lbx = leftX0[1] + lb * y0, lcx = leftX0[2] + lc * y0;
-		long rax = rightX0[0] + ra * y0, rbx = rightX0[1] + rb * y0, rcx = rightX0[2] + rc * y0;
-		final boolean noLeft = leftCount == 0;
-		final boolean noRight = rightCount == 0;
+		// the chains ascend, as do the rows, so the active edge only ever moves forward
+		final int firstActive = y0 < rowMin ? rowMin : (y0 > rowMax ? rowMax : y0);
+		int li = 0, ri = 0;
+		while (li < lastLeft && firstActive > leftEnd[li]) li++;
+		while (ri < lastRight && firstActive > rightEnd[ri]) ri++;
+		long lx0 = lastLeft < 0 ? 0 : leftX0[li], ls = lastLeft < 0 ? 0 : leftStep[li];
+		long rx0 = lastRight < 0 ? 0 : rightX0[ri], rs = lastRight < 0 ? 0 : rightStep[ri];
+		int lEnd = li < lastLeft ? leftEnd[li] : Integer.MAX_VALUE;
+		int rEnd = ri < lastRight ? rightEnd[ri] : Integer.MAX_VALUE;
 
-		for (int y = y0 << 1, limit = (y0 + 7) << 1; y <= limit; y += 2) {
-			final long l = lax > lbx ? lax : lbx;
-			final long left = lcx > l ? lcx : l;
-			final long r = rax < rbx ? rax : rbx;
-			final long right = rcx < r ? rcx : r;
+		int maxLeft = Integer.MIN_VALUE, minRight = Integer.MAX_VALUE;
+		int minLeft = Integer.MAX_VALUE, maxRight = Integer.MIN_VALUE;
 
-			eventData[y] = noLeft ? 0 : (int) (left >> 20);
-			eventData[y + 1] = noRight ? pixelWidth : (int) (right >> 20);
+		for (int y = y0, i = y0 << 1, end = y0 + 8; y < end; y++, i += 2) {
+			int l, r;
 
-			lax += la;
-			lbx += lb;
-			lcx += lc;
-			rax += ra;
-			rbx += rb;
-			rcx += rc;
+			if (y < firstRow || y > lastRow) {
+				l = emptyLeft;
+				r = -1;
+			} else {
+				final int ey = y < rowMin ? rowMin : (y > rowMax ? rowMax : y);
+
+				if (ey > lEnd) {
+					li++;
+					lx0 = leftX0[li];
+					ls = leftStep[li];
+					lEnd = li < lastLeft ? leftEnd[li] : Integer.MAX_VALUE;
+				}
+
+				if (ey > rEnd) {
+					ri++;
+					rx0 = rightX0[ri];
+					rs = rightStep[ri];
+					rEnd = ri < lastRight ? rightEnd[ri] : Integer.MAX_VALUE;
+				}
+
+				l = (lastLeft < 0 ? 0 : (int) ((lx0 + ls * ey) >> 20)) - grow;
+				r = (lastRight < 0 ? screenRight : (int) ((rx0 + rs * ey) >> 20)) + grow;
+
+				if (l < minLeft) minLeft = l;
+				if (r > maxRight) maxRight = r;
+			}
+
+			eventData[i] = l;
+			eventData[i + 1] = r;
+			if (l > maxLeft) maxLeft = l;
+			if (r < minRight) minRight = r;
 		}
 
-		for (int i = 0; i < flatCount; i++) {
-			populateFlatEvents(flatPositions[i], flatSlots[i]);
+		setBandRanges(maxLeft, minRight, minLeft, maxRight);
+	}
+
+	/** Derives the band's interior and extent tile columns from its narrowest and widest row spans. */
+	private void setBandRanges(int maxLeft, int minRight, int minLeft, int maxRight) {
+		bandInnerFirst = (maxLeft + 7) >> TILE_AXIS_SHIFT;
+		bandInnerLast = (minRight - 7) >> TILE_AXIS_SHIFT;
+
+		if (minLeft <= maxRight) {
+			bandOuterFirst = Math.max(minLeft, 0) >> TILE_AXIS_SHIFT;
+			bandOuterLast = Math.min(maxRight, lastPixelX) >> TILE_AXIS_SHIFT;
+		} else {
+			// an empty band: its extent starts past the row's last tile and ends before its first
+			bandOuterFirst = tileWidth;
+			bandOuterLast = -1;
 		}
 	}
 
@@ -1792,38 +2157,36 @@ public abstract class AbstractRasterizer {
 
 		if (generic) {
 			populateBandGeneric(y0);
-		} else {
-			EVENT_FILLERS[eventKey].apply();
+			return;
 		}
 
-		if (dilate) {
-			final int[] events = eventData;
+		EVENT_FILLERS[eventKey].apply();
 
-			for (int y = y0 << 1, limit = (y0 + 7) << 1; y <= limit; y += 2) {
-				final int l = events[y];
-				final int r = events[y + 1];
-
-				if (l <= r) {
-					events[y] = l - TEST_DILATION_PIXELS;
-					events[y + 1] = r + TEST_DILATION_PIXELS;
-				}
-			}
-		}
-
-		// tiles between the widest left event and the narrowest right event are covered on every row
+		// one pass over the rows dilates test polygons and finds the band's narrowest and widest spans: tiles
+		// between the widest left event and the narrowest right event are covered on every row, and tiles
+		// outside the narrowest left and widest right events on none
 		final int[] data = eventData;
-		final int base = y0 << 1;
-		int maxLeft = data[base];
-		int minRight = data[base + 1];
+		final int grow = dilate ? TEST_DILATION_PIXELS : 0;
+		int maxLeft = Integer.MIN_VALUE, minRight = Integer.MAX_VALUE;
+		int minLeft = Integer.MAX_VALUE, maxRight = Integer.MIN_VALUE;
 
-		for (int i = base + 2; i < base + 16; i += 2) {
-			final int l = data[i];
-			final int r = data[i + 1];
+		for (int i = y0 << 1, limit = i + 16; i < limit; i += 2) {
+			int l = data[i];
+			int r = data[i + 1];
+
+			if (l <= r) {
+				l -= grow;
+				r += grow;
+				data[i] = l;
+				data[i + 1] = r;
+				if (l < minLeft) minLeft = l;
+				if (r > maxRight) maxRight = r;
+			}
+
 			if (l > maxLeft) maxLeft = l;
 			if (r < minRight) minRight = r;
 		}
 
-		bandInnerFirst = (maxLeft + 7) >> TILE_AXIS_SHIFT;
-		bandInnerLast = (minRight - 7) >> TILE_AXIS_SHIFT;
+		setBandRanges(maxLeft, minRight, minLeft, maxRight);
 	}
 }

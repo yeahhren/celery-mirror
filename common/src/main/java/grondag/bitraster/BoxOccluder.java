@@ -992,12 +992,12 @@ public abstract class BoxOccluder {
 
 	/**
 	 * Changes the buffer size; call before {@link #prepareScene} since the buffer is discarded.
-	 * @param widthBits tiles across as a power of two, see {@link Constants#DEFAULT_SIZE_BITS}
-	 * @param heightBits tiles down, likewise
+	 * @param tileWidth tiles across, see {@link Constants#DEFAULT_SIZE_TILES}
+	 * @param tileHeight tiles down, likewise
 	 */
-	public final void resizeBuffer(int widthBits, int heightBits) {
-		if (widthBits != raster.widthBits() || heightBits != raster.heightBits()) {
-			raster.resize(widthBits, heightBits);
+	public final void resizeBuffer(int tileWidth, int tileHeight) {
+		if (tileWidth != raster.tileWidth() || tileHeight != raster.tileHeight()) {
+			raster.resize(tileWidth, tileHeight);
 			forceRedraw = true;
 		}
 	}
@@ -1014,11 +1014,47 @@ public abstract class BoxOccluder {
 		regionSquaredChunkDist = squaredChunkDistance;
 
 		// PERF: could perhaps reuse CameraRelativeCenter values in BuildRenderRegion that are used by Frustum
-		offsetX = (int) ((originX << CAMERA_PRECISION_BITS) - viewX);
-		offsetY = (int) ((originY << CAMERA_PRECISION_BITS) - viewY);
-		offsetZ = (int) ((originZ << CAMERA_PRECISION_BITS) - viewZ);
+		offsetX = (int) (((long) originX << CAMERA_PRECISION_BITS) - viewX);
+		offsetY = (int) (((long) originY << CAMERA_PRECISION_BITS) - viewY);
+		offsetZ = (int) (((long) originZ << CAMERA_PRECISION_BITS) - viewZ);
 
 		raster.setRegionOffset(offsetX, offsetY, offsetZ);
+	}
+
+	/**
+	 * Screen tile bounds of a world-space box for the current scene, as {@link AbstractRasterizer#boxTileBounds}
+	 * packs them. Does not disturb the region prepared by {@link #prepareRegion}.
+	 */
+	public final long boxTileBounds(int originX, int originY, int originZ, int sizeX, int sizeY, int sizeZ) {
+		final float scale = 1f / CAMERA_PRECISION_UNITY;
+		final float fx = (int) (((long) originX << CAMERA_PRECISION_BITS) - viewX) * scale;
+		final float fy = (int) (((long) originY << CAMERA_PRECISION_BITS) - viewY) * scale;
+		final float fz = (int) (((long) originZ << CAMERA_PRECISION_BITS) - viewZ) * scale;
+		return raster.boxTileBounds(fx, fy, fz, sizeX, sizeY, sizeZ);
+	}
+
+	/** Writes the clip-space x, y and w of a world-space point for the current scene; see {@link AbstractRasterizer#clipPoint}. */
+	public final void clipPoint(int x, int y, int z, float[] out, int offset) {
+		final float scale = 1f / CAMERA_PRECISION_UNITY;
+		final float fx = (int) (((long) x << CAMERA_PRECISION_BITS) - viewX) * scale;
+		final float fy = (int) (((long) y << CAMERA_PRECISION_BITS) - viewY) * scale;
+		final float fz = (int) (((long) z << CAMERA_PRECISION_BITS) - viewZ) * scale;
+		raster.clipPoint(fx, fy, fz, out, offset);
+	}
+
+	/** See {@link AbstractRasterizer#isSectionCenterOnScreen}. */
+	public final boolean isSectionCenterOnScreen(float[] base, int offset, int i, int j, int k) {
+		return raster.isSectionCenterOnScreen(base, offset, i, j, k);
+	}
+
+	/** See {@link AbstractRasterizer#touchedVersion}. */
+	public final int touchedVersion() {
+		return raster.touchedVersion();
+	}
+
+	/** See {@link AbstractRasterizer#isTileBoxUntouched}. */
+	public final boolean isTileBoxUntouched(int packedTileBounds) {
+		return raster.isTileBoxUntouched(packedTileBounds);
 	}
 
 	/**
@@ -1127,7 +1163,8 @@ public abstract class BoxOccluder {
 		final int[] silhouette = SILHOUETTES[outcome];
 
 		if (silhouette != null && raster.setupBoxVertices(silhouette, x0, y0, z0, x1, y1, z1)) {
-			return raster.isPolygonPartiallyClear(silhouette, silhouette.length);
+			return raster.isAnyVertexPixelClear(silhouette, silhouette.length)
+					|| raster.isPolygonPartiallyClear(silhouette, silhouette.length);
 		}
 
 		return partiallyClearTests[outcome].apply(x0, y0, z0, x1, y1, z1);

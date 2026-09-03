@@ -16,7 +16,7 @@
 
 package grondag.bitraster;
 
-import static grondag.bitraster.Constants.DEFAULT_SIZE_BITS;
+import static grondag.bitraster.Constants.DEFAULT_SIZE_TILES;
 import static grondag.bitraster.Constants.BOUNDS_IN;
 import static grondag.bitraster.Constants.BOUNDS_OUTSIDE_OR_TOO_SMALL;
 import static grondag.bitraster.Constants.EVENT_POSITION_MASK;
@@ -48,11 +48,11 @@ import static grondag.bitraster.Constants.SCANT_PRECISE_PIXEL_CENTER;
 
 public final class PerspectiveRasterizer extends AbstractRasterizer {
 	public PerspectiveRasterizer() {
-		this(DEFAULT_SIZE_BITS, DEFAULT_SIZE_BITS);
+		this(DEFAULT_SIZE_TILES, DEFAULT_SIZE_TILES);
 	}
 
-	public PerspectiveRasterizer(int widthBits, int heightBits) {
-		super(widthBits, heightBits);
+	public PerspectiveRasterizer(int tileWidth, int tileHeight) {
+		super(tileWidth, tileHeight);
 	}
 
 	/** Holds results of {@link #clipNear(int, int)}. */
@@ -77,8 +77,8 @@ public final class PerspectiveRasterizer extends AbstractRasterizer {
 
 		if (w != 0) {
 			final float iw = 1f / w;
-			final int px = Math.round(tx * iw * halfPreciseWidth) + halfPreciseWidth;
-			final int py = Math.round(ty * iw * halfPreciseHeight) + halfPreciseHeight;
+			final int px = roundToInt(tx * iw * halfPreciseWidth) + halfPreciseWidth;
+			final int py = roundToInt(ty * iw * halfPreciseHeight) + halfPreciseHeight;
 
 			data[baseIndex + PV_PX] = px;
 			data[baseIndex + PV_PY] = py;
@@ -90,32 +90,28 @@ public final class PerspectiveRasterizer extends AbstractRasterizer {
 		transformBoxCorners(x0, y0, z0, x1, y1, z1);
 
 		final int[] data = vertexData;
-		final float[] cx = cornerX, cy = cornerY, cz = cornerZ, cw = cornerW;
-		boolean unclipped = true;
+		final float[] cx = cornerX, cy = cornerY, cw = cornerW, cz = cornerZ;
+		final int halfPreciseWidth = this.halfPreciseWidth;
+		final int halfPreciseHeight = this.halfPreciseHeight;
 
+		// only the projected position is stored: the clip-space coordinates are needed by the near-clip
+		// fallback alone, and that path recomputes every vertex it uses through setupVertex
 		for (int baseIndex : corners) {
 			final int corner = baseIndex / PROJECTED_VERTEX_STRIDE;
-			final float tx = cx[corner];
-			final float ty = cy[corner];
-			final float tz = cz[corner];
 			final float w = cw[corner];
-
-			data[baseIndex + PV_X] = Float.floatToRawIntBits(tx);
-			data[baseIndex + PV_Y] = Float.floatToRawIntBits(ty);
-			data[baseIndex + PV_Z] = Float.floatToRawIntBits(tz);
-			data[baseIndex + PV_W] = Float.floatToRawIntBits(w);
+			final float tz = cz[corner];
 
 			// same acceptance as needsNearClip
-			if (w > 0 && tz > 0 && tz <= w) {
-				final float iw = 1f / w;
-				data[baseIndex + PV_PX] = Math.round(tx * iw * halfPreciseWidth) + halfPreciseWidth;
-				data[baseIndex + PV_PY] = Math.round(ty * iw * halfPreciseHeight) + halfPreciseHeight;
-			} else {
-				unclipped = false;
+			if (!(w > 0 && tz > 0 && tz <= w)) {
+				return false;
 			}
+
+			final float iw = 1f / w;
+			data[baseIndex + PV_PX] = roundToInt(cx[corner] * iw * halfPreciseWidth) + halfPreciseWidth;
+			data[baseIndex + PV_PY] = roundToInt(cy[corner] * iw * halfPreciseHeight) + halfPreciseHeight;
 		}
 
-		return unclipped;
+		return true;
 	}
 
 	@Override
@@ -162,8 +158,8 @@ public final class PerspectiveRasterizer extends AbstractRasterizer {
 		final float w = (intW + (extW - intW) * wt);
 		final float iw = 1f / w;
 
-		clipX = Math.round(iw * x * halfPreciseWidth) + halfPreciseWidth;
-		clipY = Math.round(iw * y * halfPreciseHeight) + halfPreciseHeight;
+		clipX = roundToInt(iw * x * halfPreciseWidth) + halfPreciseWidth;
+		clipY = roundToInt(iw * y * halfPreciseHeight) + halfPreciseHeight;
 	}
 
 	@Override

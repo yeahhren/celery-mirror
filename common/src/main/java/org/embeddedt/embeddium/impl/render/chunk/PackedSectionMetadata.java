@@ -68,6 +68,7 @@ public final class PackedSectionMetadata {
     private static final long PENDING_UPDATE_MASK = 0b111L;
 
     // Bit 52: a build cancellation token is currently attached.
+    // Bit 53 is reserved for SectionLattice.OCCLUDER_DATA_FLAG on the lattice's copy of the word.
     private static final int BUILD_IN_FLIGHT_BIT = 52;
     private static final long BUILD_IN_FLIGHT_FLAG = 1L << BUILD_IN_FLIGHT_BIT;
 

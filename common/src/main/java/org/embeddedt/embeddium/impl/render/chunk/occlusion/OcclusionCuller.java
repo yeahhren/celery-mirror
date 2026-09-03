@@ -1,5 +1,6 @@
 package org.embeddedt.embeddium.impl.render.chunk.occlusion;
 
+import grondag.bitraster.AbstractRasterizer;
 import grondag.bitraster.PackedBox;
 import org.embeddedt.embeddium.impl.common.util.MathUtil;
 import org.embeddedt.embeddium.impl.render.chunk.LocalSectionIndex;
@@ -192,7 +193,7 @@ public class OcclusionCuller {
         this.rasterActive = this.rasterOccluder != null && useOcclusionCulling && viewport.getVpMatrix() != null;
 
         if (this.rasterActive) {
-            this.rasterOccluder.prepareScene(frame, viewport, searchDistance);
+            this.rasterOccluder.prepareScene(frame, viewport, searchDistance, numRegions);
         }
 
         this.process(visitor, viewport, searchDistance, useOcclusionCulling, allowFrustumClamping, frame);
@@ -263,10 +264,10 @@ public class OcclusionCuller {
             int regionId = regionOfCell[idx];
             long sm = sectionMeta[idx];
             int compactMeta = PackedSectionMetadata.toCompactMeta(sm);
-            int classification = cache.classify(regionId,
-                    regionOrigin(chunkX, RenderRegion.REGION_WIDTH_SH, RenderRegion.REGION_BLOCK_WIDTH),
-                    regionOrigin(chunkY, RenderRegion.REGION_HEIGHT_SH, RenderRegion.REGION_BLOCK_HEIGHT),
-                    regionOrigin(chunkZ, RenderRegion.REGION_LENGTH_SH, RenderRegion.REGION_BLOCK_LENGTH));
+            int regionX = regionOrigin(chunkX, RenderRegion.REGION_WIDTH_SH, RenderRegion.REGION_BLOCK_WIDTH);
+            int regionY = regionOrigin(chunkY, RenderRegion.REGION_HEIGHT_SH, RenderRegion.REGION_BLOCK_HEIGHT);
+            int regionZ = regionOrigin(chunkZ, RenderRegion.REGION_LENGTH_SH, RenderRegion.REGION_BLOCK_LENGTH);
+            int classification = cache.classify(regionId, regionX, regionY, regionZ);
 
             // Fully-inside regions need no per-section tests and outside regions
             // are not traversed. Sections in a partial region are checked
@@ -301,7 +302,8 @@ public class OcclusionCuller {
             boolean traverse = visible;
 
             if (this.rasterActive && visible) {
-                RasterOccluder.SectionVisibility result = this.rasterTest(idx, chunkX, chunkY, chunkZ, camX, camY, camZ, compactMeta);
+                RasterOccluder.SectionVisibility result = this.rasterTest(idx, chunkX, chunkY, chunkZ, camX, camY, camZ,
+                        compactMeta, (sm & SectionLattice.OCCLUDER_DATA_FLAG) != 0, regionId, regionX, regionY, regionZ);
                 visible = result == RasterOccluder.SectionVisibility.VISIBLE;
                 traverse = result != RasterOccluder.SectionVisibility.HIDDEN;
             }
@@ -356,7 +358,19 @@ public class OcclusionCuller {
         this.visibleCount = visibleCount;
     }
 
-    private RasterOccluder.SectionVisibility rasterTest(int idx, int chunkX, int chunkY, int chunkZ, int camX, int camY, int camZ, int meta) {
+    private RasterOccluder.SectionVisibility rasterTest(int idx, int chunkX, int chunkY, int chunkZ, int camX, int camY, int camZ,
+                                                        int meta, boolean hasOccluderData,
+                                                        int regionId, int regionX, int regionY, int regionZ) {
+        var occluder = this.rasterOccluder;
+
+        // A section with nothing to draw is visible wherever nothing has been drawn. One with geometry is
+        // tested against the bounds of what it draws, which may lie off screen even though the section is
+        // in the frustum, and that cull is worth keeping; such sections are rare above the horizon anyway.
+        if (!hasOccluderData && occluder.isSectionUntouched(regionId, regionX, regionY, regionZ, chunkX, chunkY, chunkZ)) {
+            if (AbstractRasterizer.STATS) RasterOccluder.STAT_REGION_SKIP++;
+            return RasterOccluder.SectionVisibility.VISIBLE;
+        }
+
         int dx = chunkX - camX;
         int dy = chunkY - camY;
         int dz = chunkZ - camZ;
@@ -365,15 +379,13 @@ public class OcclusionCuller {
         boolean hasGeometry =
                 (PackedSectionMetadata.getCompactVisualsFlags(meta) & (1 << RenderVisualsService.HAS_BLOCK_GEOMETRY)) != 0;
 
-        int[] data = this.lattice.occluderData[idx];
+        // the flag spares the many sections without data the loads below, which rarely hit cache
+        int bounds = hasOccluderData ? this.lattice.occluderBounds[idx] : PackedBox.FULL_BOX;
 
-        int bounds = data != null ? OccluderBoxBuilder.bounds(data) : PackedBox.FULL_BOX;
-
-        var occluder = this.rasterOccluder;
         RasterOccluder.SectionVisibility result = occluder.testSection(chunkX << 4, chunkY << 4, chunkZ << 4, squaredChunkDist, bounds);
 
-        if (result == RasterOccluder.SectionVisibility.VISIBLE && hasGeometry && data != null) {
-            occluder.occludeSection(data);
+        if (result == RasterOccluder.SectionVisibility.VISIBLE && hasGeometry && hasOccluderData) {
+            occluder.occludeSection(this.lattice.occluderData[idx]);
         }
 
         return result;

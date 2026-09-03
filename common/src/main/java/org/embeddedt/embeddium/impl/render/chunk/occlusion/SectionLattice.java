@@ -143,6 +143,19 @@ public final class SectionLattice {
      * does not chase section and build-data pointers for every cell it visits. Null when absent.
      */
     int[][] occluderData;
+
+    /**
+     * The packed bounds word of each cell's occluder data, mirrored densely so the raster test reads one
+     * array instead of chasing the pointer above into a second cache line; only a draw needs the boxes.
+     */
+    int[] occluderBounds;
+
+    /**
+     * Set in a cell's {@link #sectionMeta} word when it has occluder data, so the raster test can skip the
+     * pointer load for the many cells, most of them sky, that have none. Bit 53 is outside every field of
+     * {@link PackedSectionMetadata}, and every reader masks the fields it wants.
+     */
+    static final long OCCLUDER_DATA_FLAG = 1L << 53;
     RenderSection[] latticeSection;
 
     // Queue entries ((packedLocalXYZ << 32) | latticeIndex) of the cells the last main search reported visible, in
@@ -277,8 +290,10 @@ public final class SectionLattice {
         }
 
         long previous = this.sectionMeta[idx];
-        this.sectionMeta[idx] = packedMetadata;
-        this.occluderData[idx] = occluderDataOf(this.latticeSection[idx]);
+        int[] data = occluderDataOf(this.latticeSection[idx]);
+        this.sectionMeta[idx] = withOccluderFlag(packedMetadata, data);
+        this.occluderData[idx] = data;
+        this.occluderBounds[idx] = boundsOf(data);
 
         return ((previous ^ packedMetadata) & PackedSectionMetadata.GRAPH_INPUT_MASK) != 0;
     }
@@ -547,6 +562,7 @@ public final class SectionLattice {
         this.regionOfCell = new int[slots];
         this.latticeSection = new RenderSection[slots];
         this.occluderData = new int[slots][];
+        this.occluderBounds = new int[slots];
 
         // Existing coordinates are no longer valid after resizing; the next
         // ensureWindowCovers must rebase and reinstall every attached section.
@@ -566,6 +582,7 @@ public final class SectionLattice {
         Arrays.fill(this.regionOfCell, -1);
         Arrays.fill(this.latticeSection, null);
         Arrays.fill(this.occluderData, null);
+        Arrays.fill(this.occluderBounds, 0);
 
         this.baseX = newBaseX;
         this.baseZ = newBaseZ;
@@ -646,6 +663,7 @@ public final class SectionLattice {
         System.arraycopy(this.regionOfCell, srcOff, this.regionOfCell, destOff, len);
         System.arraycopy(this.latticeSection, srcOff, this.latticeSection, destOff, len);
         System.arraycopy(this.occluderData, srcOff, this.occluderData, destOff, len);
+        System.arraycopy(this.occluderBounds, srcOff, this.occluderBounds, destOff, len);
     }
 
     /**
@@ -680,6 +698,7 @@ public final class SectionLattice {
             System.arraycopy(this.regionOfCell, srcOff, this.regionOfCell, destOff, runLen);
             System.arraycopy(this.latticeSection, srcOff, this.latticeSection, destOff, runLen);
             System.arraycopy(this.occluderData, srcOff, this.occluderData, destOff, runLen);
+            System.arraycopy(this.occluderBounds, srcOff, this.occluderBounds, destOff, runLen);
         }
     }
 
@@ -766,6 +785,7 @@ public final class SectionLattice {
                     this.regionOfCell[idx] = -1;
                     this.latticeSection[idx] = null;
                     this.occluderData[idx] = null;
+                    this.occluderBounds[idx] = 0;
 
                     RenderSection section = this.sections.get(
                             PositionUtil.packSection(worldX, this.baseY + ly, worldZ));
@@ -818,6 +838,14 @@ public final class SectionLattice {
         return built != null ? built.occluderBoxes : null;
     }
 
+    private static int boundsOf(int @Nullable [] occluderData) {
+        return occluderData != null ? OccluderBoxBuilder.bounds(occluderData) : 0;
+    }
+
+    private static long withOccluderFlag(long packedMetadata, int @Nullable [] occluderData) {
+        return occluderData != null ? packedMetadata | OCCLUDER_DATA_FLAG : packedMetadata;
+    }
+
     private void install(RenderSection section) {
         if (this.visitState == null) {
             return;
@@ -835,8 +863,10 @@ public final class SectionLattice {
         }
         this.latticeSection[idx] = section;
         this.regionOfCell[idx] = section.getRegion().getId();
-        this.sectionMeta[idx] = section.getPackedMetadata();
-        this.occluderData[idx] = occluderDataOf(section);
+        int[] data = occluderDataOf(section);
+        this.sectionMeta[idx] = withOccluderFlag(section.getPackedMetadata(), data);
+        this.occluderData[idx] = data;
+        this.occluderBounds[idx] = boundsOf(data);
         this.installedCount++;
     }
 
@@ -857,6 +887,7 @@ public final class SectionLattice {
         this.regionOfCell[idx] = -1;
         this.latticeSection[idx] = null;
         this.occluderData[idx] = null;
+        this.occluderBounds[idx] = 0;
         this.installedCount--;
     }
 }

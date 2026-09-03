@@ -23,7 +23,7 @@ public class Constants {
 	public static final int WEST = 1 << 4;
 	public static final int NORTH = 1 << 2;
 	public static final int SOUTH = 1 << 3;
-	static final int TILE_AXIS_SHIFT = 3;
+	public static final int TILE_AXIS_SHIFT = 3;
 	static final int TILE_AXIS_MASK = ~((1 << TILE_AXIS_SHIFT) - 1);
 	static final int TILE_PIXEL_DIAMETER = 1 << TILE_AXIS_SHIFT;
 	static final int TILE_PIXEL_INDEX_MASK = TILE_PIXEL_DIAMETER - 1;
@@ -36,10 +36,13 @@ public class Constants {
 	static final int SCANT_PRECISE_PIXEL_CENTER = PRECISE_PIXEL_CENTER - 1;
 	// CELERITAS: the buffer size is chosen per rasterizer and per axis (see AbstractRasterizer.resize); upstream
 	// fixed it at 2048px square.
-	/** Occlusion buffer size along one axis in tiles, as a power of two: 6 = 512 px, 7 = 1024 px, 8 = 2048 px. */
-	public static final int MIN_SIZE_BITS = 6;
-	public static final int DEFAULT_SIZE_BITS = 7;
-	public static final int MAX_SIZE_BITS = 8;
+	/**
+	 * Occlusion buffer size along one axis in tiles of eight pixels. Any width in range is allowed, not just
+	 * powers of two, so an axis can be sized to what the search distance needs without rounding up to double it.
+	 */
+	public static final int MIN_SIZE_TILES = 64;
+	public static final int DEFAULT_SIZE_TILES = 128;
+	public static final int MAX_SIZE_TILES = 256;
 
 	// CELERITAS: pixels added on every side of a tested polygon so that a visible strip narrower than the pixel
 	// pitch still reaches a sampled pixel centre. One pixel covers centre sampling exactly; occluders are never grown.

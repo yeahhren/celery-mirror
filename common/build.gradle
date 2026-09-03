@@ -160,6 +160,8 @@ tasks.register('rasterCullReport', JavaExec) {
     mainClass = 'org.embeddedt.embeddium.impl.render.chunk.occlusion.bench.RasterCullReport'
 
     maxHeapSize = '1g'
+    // e.g. ./gradlew :common:rasterCullReport -Dreport.renderDistance=64
+    systemProperties System.getProperties().findAll { it.key.toString().startsWith('report.') }
 }
 
 publishing {
@@ -246,5 +248,6 @@ tasks.register('rasterStats', JavaExec) {
     mainClass = 'org.embeddedt.embeddium.impl.render.chunk.occlusion.bench.RasterStatsReport'
     maxHeapSize = '1g'
     jvmArgs '-Dbitraster.stats=true'
+    systemProperties System.getProperties().findAll { it.key.toString().startsWith('report.') }
     doFirst { if (project.hasProperty('statargs')) args(project.property('statargs').toString().split('\\s+').findAll { !it.isEmpty() }) }
 }

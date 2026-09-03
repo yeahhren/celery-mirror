@@ -17,7 +17,7 @@
 package grondag.bitraster;
 
 import static grondag.bitraster.Constants.PROJECTED_VERTEX_STRIDE;
-import static grondag.bitraster.Constants.DEFAULT_SIZE_BITS;
+import static grondag.bitraster.Constants.DEFAULT_SIZE_TILES;
 import static grondag.bitraster.Constants.PV_PX;
 import static grondag.bitraster.Constants.PV_PY;
 import static grondag.bitraster.Constants.PV_X;
@@ -25,11 +25,11 @@ import static grondag.bitraster.Constants.PV_Y;
 
 public final class OrthoRasterizer extends AbstractRasterizer {
 	public OrthoRasterizer() {
-		this(DEFAULT_SIZE_BITS, DEFAULT_SIZE_BITS);
+		this(DEFAULT_SIZE_TILES, DEFAULT_SIZE_TILES);
 	}
 
-	public OrthoRasterizer(int widthBits, int heightBits) {
-		super(widthBits, heightBits);
+	public OrthoRasterizer(int tileWidth, int tileHeight) {
+		super(tileWidth, tileHeight);
 	}
 
 	@Override
