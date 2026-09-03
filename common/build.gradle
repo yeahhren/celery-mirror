@@ -239,3 +239,12 @@ def transformedAttr = Attribute.of("rfgDeobfuscatorTransformed", Boolean)
         attribute(transformedAttr, true)
     }
 }
+
+tasks.register('rasterStats', JavaExec) {
+    group = 'verification'
+    classpath = sourceSets.jmh.runtimeClasspath
+    mainClass = 'org.embeddedt.embeddium.impl.render.chunk.occlusion.bench.RasterStatsReport'
+    maxHeapSize = '1g'
+    jvmArgs '-Dbitraster.stats=true'
+    doFirst { if (project.hasProperty('statargs')) args(project.property('statargs').toString().split('\\s+').findAll { !it.isEmpty() }) }
+}

@@ -137,6 +137,12 @@ public final class SectionLattice {
     long[] shadowVisitState;
     long[] sectionMeta;
     int[] regionOfCell;
+
+    /**
+     * Per-cell occluder data ({@code BuiltRenderSectionData.occluderBoxes}) mirrored here so the raster test
+     * does not chase section and build-data pointers for every cell it visits. Null when absent.
+     */
+    int[][] occluderData;
     RenderSection[] latticeSection;
 
     // Queue entries ((packedLocalXYZ << 32) | latticeIndex) of the cells the last main search reported visible, in
@@ -272,6 +278,7 @@ public final class SectionLattice {
 
         long previous = this.sectionMeta[idx];
         this.sectionMeta[idx] = packedMetadata;
+        this.occluderData[idx] = occluderDataOf(this.latticeSection[idx]);
 
         return ((previous ^ packedMetadata) & PackedSectionMetadata.GRAPH_INPUT_MASK) != 0;
     }
@@ -463,6 +470,10 @@ public final class SectionLattice {
         return this.snapshot(this.visitState, this.mainSnapshotBuffers);
     }
 
+    public String rasterBufferSize() {
+        return this.culler.rasterBufferSize();
+    }
+
     public int rasterBacktrackCount() {
         return this.culler.rasterBacktrackCount();
     }
@@ -535,6 +546,7 @@ public final class SectionLattice {
         this.sectionMeta = new long[slots];
         this.regionOfCell = new int[slots];
         this.latticeSection = new RenderSection[slots];
+        this.occluderData = new int[slots][];
 
         // Existing coordinates are no longer valid after resizing; the next
         // ensureWindowCovers must rebase and reinstall every attached section.
@@ -553,6 +565,7 @@ public final class SectionLattice {
         Arrays.fill(this.sectionMeta, VisibilityEncoding.NULL);
         Arrays.fill(this.regionOfCell, -1);
         Arrays.fill(this.latticeSection, null);
+        Arrays.fill(this.occluderData, null);
 
         this.baseX = newBaseX;
         this.baseZ = newBaseZ;
@@ -632,6 +645,7 @@ public final class SectionLattice {
         System.arraycopy(this.sectionMeta, srcOff, this.sectionMeta, destOff, len);
         System.arraycopy(this.regionOfCell, srcOff, this.regionOfCell, destOff, len);
         System.arraycopy(this.latticeSection, srcOff, this.latticeSection, destOff, len);
+        System.arraycopy(this.occluderData, srcOff, this.occluderData, destOff, len);
     }
 
     /**
@@ -665,6 +679,7 @@ public final class SectionLattice {
             System.arraycopy(this.sectionMeta, srcOff, this.sectionMeta, destOff, runLen);
             System.arraycopy(this.regionOfCell, srcOff, this.regionOfCell, destOff, runLen);
             System.arraycopy(this.latticeSection, srcOff, this.latticeSection, destOff, runLen);
+            System.arraycopy(this.occluderData, srcOff, this.occluderData, destOff, runLen);
         }
     }
 
@@ -750,6 +765,7 @@ public final class SectionLattice {
                     this.sectionMeta[idx] = VisibilityEncoding.NULL;
                     this.regionOfCell[idx] = -1;
                     this.latticeSection[idx] = null;
+                    this.occluderData[idx] = null;
 
                     RenderSection section = this.sections.get(
                             PositionUtil.packSection(worldX, this.baseY + ly, worldZ));
@@ -797,6 +813,11 @@ public final class SectionLattice {
 
     // Install only into the interior. An attached section outside the current
     // window remains in sections and is picked up by a later rebase.
+    private static int @Nullable [] occluderDataOf(@Nullable RenderSection section) {
+        var built = section != null ? section.getBuiltContext() : null;
+        return built != null ? built.occluderBoxes : null;
+    }
+
     private void install(RenderSection section) {
         if (this.visitState == null) {
             return;
@@ -815,6 +836,7 @@ public final class SectionLattice {
         this.latticeSection[idx] = section;
         this.regionOfCell[idx] = section.getRegion().getId();
         this.sectionMeta[idx] = section.getPackedMetadata();
+        this.occluderData[idx] = occluderDataOf(section);
         this.installedCount++;
     }
 
@@ -834,6 +856,7 @@ public final class SectionLattice {
         this.sectionMeta[idx] = VisibilityEncoding.NULL;
         this.regionOfCell[idx] = -1;
         this.latticeSection[idx] = null;
+        this.occluderData[idx] = null;
         this.installedCount--;
     }
 }

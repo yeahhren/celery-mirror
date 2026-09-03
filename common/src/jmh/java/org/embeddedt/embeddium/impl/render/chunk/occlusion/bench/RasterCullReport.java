@@ -5,7 +5,8 @@ import org.embeddedt.embeddium.impl.render.chunk.occlusion.SectionLattice;
 import org.embeddedt.embeddium.impl.render.viewport.Viewport;
 
 public final class RasterCullReport {
-    private static final int RENDER_DISTANCE = 32;
+    private static final int RENDER_DISTANCE = Integer.getInteger("report.renderDistance", 32);
+    private static final float FOV = Float.parseFloat(System.getProperty("report.fov", "70"));
     private static final int YAW_STEPS = 8;
     private static final WorldType[] WORLDS = { WorldType.SURFACE, WorldType.CAVES };
 
@@ -18,9 +19,14 @@ public final class RasterCullReport {
     public static void main(String[] args) {
         BenchPlatform.ensureInitialized();
 
-        System.out.printf("%-8s  %-8s  %10s  %10s  %8s  %10s%n",
-                "world", "camera", "baseline", "occluded", "delta", "backtrack");
-        System.out.println("-".repeat(66));
+        if (Boolean.getBoolean("report.fovscan")) {
+            fovScan();
+            return;
+        }
+
+        System.out.printf("%-8s  %-8s  %10s  %10s  %8s  %10s  %10s%n",
+                "world", "camera", "baseline", "occluded", "delta", "backtrack", "buffer");
+        System.out.println("-".repeat(80));
 
         for (WorldType world : WORLDS) {
             var syntheticWorld = new SyntheticWorld(world, RENDER_DISTANCE, true, true);
@@ -46,7 +52,7 @@ public final class RasterCullReport {
 
                 for (int step = 0; step < YAW_STEPS; step++) {
                     Viewport viewport = Cameras.viewport(8.5, placement.y(), 8.5,
-                            (360.0f / YAW_STEPS) * step, placement.pitch(), RENDER_DISTANCE);
+                            (360.0f / YAW_STEPS) * step, placement.pitch(), RENDER_DISTANCE, FOV);
 
                     var without = new CountingVisitor();
                     baselineLattice.ensureWindowCovers(viewport.getChunkCoord(), searchDistance);
@@ -66,10 +72,47 @@ public final class RasterCullReport {
                 double delta = meanBaseline == 0 ? 0.0
                         : ((meanOccluded - meanBaseline) * 100.0) / meanBaseline;
 
-                System.out.printf("%-8s  %-8s  %10d  %10d  %7.1f%%  %10d%n", world, placement.name(),
-                        meanBaseline, meanOccluded, delta, backtracks / YAW_STEPS);
+                System.out.printf("%-8s  %-8s  %10d  %10d  %7.1f%%  %10d  %10s%n", world, placement.name(),
+                        meanBaseline, meanOccluded, delta, backtracks / YAW_STEPS, rasterLattice.rasterBufferSize());
             }
         }
+    }
+
+    /** Sweeps the field of view up and back down and prints the buffer size chosen at each step. */
+    private static void fovScan() {
+        var world = new SyntheticWorld(WorldType.SURFACE, RENDER_DISTANCE, true, true);
+        float searchDistance = world.getSearchDistance();
+        int numRegions = BenchPlatform.regionManager().getRegionIdsLength();
+        var lattice = new SectionLattice(SyntheticWorld.MIN_SECTION_Y, SyntheticWorld.MAX_SECTION_Y, false, true);
+
+        for (RenderSection section : world.getConstructionOrder()) {
+            lattice.attach(section);
+        }
+
+        double y = Cameras.surfaceCameraY(0, 0);
+        int frame = 0;
+        var line = new StringBuilder("rd=" + RENDER_DISTANCE + " fov sweep 30..130..30:");
+
+        int[] fovs = new int[41];
+
+        for (int i = 0; i <= 20; i++) {
+            fovs[i] = 30 + (i * 5);
+            fovs[40 - i] = fovs[i];
+        }
+
+        for (int i = 0; i < fovs.length; i++) {
+            int fov = fovs[i];
+            Viewport viewport = Cameras.viewport(8.5, y, 8.5, Cameras.DEFAULT_YAW, Cameras.DEFAULT_PITCH, RENDER_DISTANCE, fov);
+            lattice.ensureWindowCovers(viewport.getChunkCoord(), searchDistance);
+            lattice.findVisible(new CountingVisitor(), viewport, searchDistance, numRegions, true, true, ++frame);
+            line.append(' ').append(fov).append(':').append(lattice.rasterBufferSize());
+
+            if (i == 20) {
+                line.append(" |");
+            }
+        }
+
+        System.out.println(line);
     }
 
     private static Placement[] placements() {

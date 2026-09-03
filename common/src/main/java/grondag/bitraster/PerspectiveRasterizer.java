@@ -16,11 +16,10 @@
 
 package grondag.bitraster;
 
+import static grondag.bitraster.Constants.DEFAULT_SIZE_BITS;
 import static grondag.bitraster.Constants.BOUNDS_IN;
 import static grondag.bitraster.Constants.BOUNDS_OUTSIDE_OR_TOO_SMALL;
 import static grondag.bitraster.Constants.EVENT_POSITION_MASK;
-import static grondag.bitraster.Constants.HALF_PRECISE_HEIGHT;
-import static grondag.bitraster.Constants.HALF_PRECISE_WIDTH;
 import static grondag.bitraster.Constants.IDX_AX0;
 import static grondag.bitraster.Constants.IDX_AX1;
 import static grondag.bitraster.Constants.IDX_AY0;
@@ -37,11 +36,8 @@ import static grondag.bitraster.Constants.IDX_DX0;
 import static grondag.bitraster.Constants.IDX_DX1;
 import static grondag.bitraster.Constants.IDX_DY0;
 import static grondag.bitraster.Constants.IDX_DY1;
-import static grondag.bitraster.Constants.PRECISE_HEIGHT;
-import static grondag.bitraster.Constants.PRECISE_HEIGHT_CLAMP;
-import static grondag.bitraster.Constants.PRECISE_WIDTH;
-import static grondag.bitraster.Constants.PRECISE_WIDTH_CLAMP;
 import static grondag.bitraster.Constants.PRECISION_BITS;
+import static grondag.bitraster.Constants.PROJECTED_VERTEX_STRIDE;
 import static grondag.bitraster.Constants.PV_PX;
 import static grondag.bitraster.Constants.PV_PY;
 import static grondag.bitraster.Constants.PV_W;
@@ -51,30 +47,94 @@ import static grondag.bitraster.Constants.PV_Z;
 import static grondag.bitraster.Constants.SCANT_PRECISE_PIXEL_CENTER;
 
 public final class PerspectiveRasterizer extends AbstractRasterizer {
+	public PerspectiveRasterizer() {
+		this(DEFAULT_SIZE_BITS, DEFAULT_SIZE_BITS);
+	}
+
+	public PerspectiveRasterizer(int widthBits, int heightBits) {
+		super(widthBits, heightBits);
+	}
+
 	/** Holds results of {@link #clipNear(int, int)}. */
 	private int clipX, clipY;
 
 	@Override void setupVertex(final int baseIndex, final int x, final int y, final int z) {
 		final int[] data = vertexData;
-		final Matrix4L mvpMatrix = this.mvpMatrix;
 
-		final float tx = mvpMatrix.transformVec4X(x, y, z) * Matrix4L.FLOAT_CONVERSION;
-		final float ty = mvpMatrix.transformVec4Y(x, y, z) * Matrix4L.FLOAT_CONVERSION;
-		final float w = mvpMatrix.transformVec4W(x, y, z) * Matrix4L.FLOAT_CONVERSION;
+		final float fx = x + offsetX;
+		final float fy = y + offsetY;
+		final float fz = z + offsetZ;
+
+		final float tx = m00 * fx + m01 * fy + m02 * fz + m03;
+		final float ty = m10 * fx + m11 * fy + m12 * fz + m13;
+		final float tz = m20 * fx + m21 * fy + m22 * fz + m23;
+		final float w = m30 * fx + m31 * fy + m32 * fz + m33;
 
 		data[baseIndex + PV_X] = Float.floatToRawIntBits(tx);
 		data[baseIndex + PV_Y] = Float.floatToRawIntBits(ty);
-		data[baseIndex + PV_Z] = Float.floatToRawIntBits(mvpMatrix.transformVec4Z(x, y, z) * Matrix4L.FLOAT_CONVERSION);
+		data[baseIndex + PV_Z] = Float.floatToRawIntBits(tz);
 		data[baseIndex + PV_W] = Float.floatToRawIntBits(w);
 
 		if (w != 0) {
 			final float iw = 1f / w;
-			final int px = Math.round(tx * iw * HALF_PRECISE_WIDTH) + HALF_PRECISE_WIDTH;
-			final int py = Math.round(ty * iw * HALF_PRECISE_HEIGHT) + HALF_PRECISE_HEIGHT;
+			final int px = Math.round(tx * iw * halfPreciseWidth) + halfPreciseWidth;
+			final int py = Math.round(ty * iw * halfPreciseHeight) + halfPreciseHeight;
 
 			data[baseIndex + PV_PX] = px;
 			data[baseIndex + PV_PY] = py;
 		}
+	}
+
+	@Override
+	boolean setupBoxVertices(int[] corners, int x0, int y0, int z0, int x1, int y1, int z1) {
+		transformBoxCorners(x0, y0, z0, x1, y1, z1);
+
+		final int[] data = vertexData;
+		final float[] cx = cornerX, cy = cornerY, cz = cornerZ, cw = cornerW;
+		boolean unclipped = true;
+
+		for (int baseIndex : corners) {
+			final int corner = baseIndex / PROJECTED_VERTEX_STRIDE;
+			final float tx = cx[corner];
+			final float ty = cy[corner];
+			final float tz = cz[corner];
+			final float w = cw[corner];
+
+			data[baseIndex + PV_X] = Float.floatToRawIntBits(tx);
+			data[baseIndex + PV_Y] = Float.floatToRawIntBits(ty);
+			data[baseIndex + PV_Z] = Float.floatToRawIntBits(tz);
+			data[baseIndex + PV_W] = Float.floatToRawIntBits(w);
+
+			// same acceptance as needsNearClip
+			if (w > 0 && tz > 0 && tz <= w) {
+				final float iw = 1f / w;
+				data[baseIndex + PV_PX] = Math.round(tx * iw * halfPreciseWidth) + halfPreciseWidth;
+				data[baseIndex + PV_PY] = Math.round(ty * iw * halfPreciseHeight) + halfPreciseHeight;
+			} else {
+				unclipped = false;
+			}
+		}
+
+		return unclipped;
+	}
+
+	@Override
+	boolean isPointClear(float x, float y, float z) {
+		final float fx = x + offsetX;
+		final float fy = y + offsetY;
+		final float fz = z + offsetZ;
+
+		final float w = m30 * fx + m31 * fy + m32 * fz + m33;
+
+		// behind the eye; callers only ask about points well past the near plane
+		if (w <= 0) {
+			return false;
+		}
+
+		final float tx = m00 * fx + m01 * fy + m02 * fz + m03;
+		final float ty = m10 * fx + m11 * fy + m12 * fz + m13;
+
+		return isProjectedPointClear(tx, ty, 1f / w);
 	}
 
 	private void clipNear(int internal, int external) {
@@ -102,8 +162,8 @@ public final class PerspectiveRasterizer extends AbstractRasterizer {
 		final float w = (intW + (extW - intW) * wt);
 		final float iw = 1f / w;
 
-		clipX = Math.round(iw * x * HALF_PRECISE_WIDTH) + HALF_PRECISE_WIDTH;
-		clipY = Math.round(iw * y * HALF_PRECISE_HEIGHT) + HALF_PRECISE_HEIGHT;
+		clipX = Math.round(iw * x * halfPreciseWidth) + halfPreciseWidth;
+		clipY = Math.round(iw * y * halfPreciseHeight) + halfPreciseHeight;
 	}
 
 	@Override
@@ -230,11 +290,11 @@ public final class PerspectiveRasterizer extends AbstractRasterizer {
 			maxY = dy0;
 		}
 
-		if (maxY <= 0 || minY >= PRECISE_HEIGHT) {
+		if (maxY <= 0 || minY >= preciseHeight) {
 			return BOUNDS_OUTSIDE_OR_TOO_SMALL;
 		}
 
-		if (maxX <= 0 || minX >= PRECISE_WIDTH) {
+		if (maxX <= 0 || minX >= preciseWidth) {
 			return BOUNDS_OUTSIDE_OR_TOO_SMALL;
 		}
 
@@ -242,11 +302,11 @@ public final class PerspectiveRasterizer extends AbstractRasterizer {
 			minX = 0;
 		}
 
-		if (maxX >= PRECISE_WIDTH_CLAMP) {
-			maxX = PRECISE_WIDTH_CLAMP;
+		if (maxX >= preciseWidthClamp) {
+			maxX = preciseWidthClamp;
 
-			if (minX > PRECISE_WIDTH_CLAMP) {
-				minX = PRECISE_WIDTH_CLAMP;
+			if (minX > preciseWidthClamp) {
+				minX = preciseWidthClamp;
 			}
 		}
 
@@ -254,11 +314,11 @@ public final class PerspectiveRasterizer extends AbstractRasterizer {
 			minY = 0;
 		}
 
-		if (maxY >= PRECISE_HEIGHT_CLAMP) {
-			maxY = PRECISE_HEIGHT_CLAMP;
+		if (maxY >= preciseHeightClamp) {
+			maxY = preciseHeightClamp;
 
-			if (minY > PRECISE_HEIGHT_CLAMP) {
-				minY = PRECISE_HEIGHT_CLAMP;
+			if (minY > preciseHeightClamp) {
+				minY = preciseHeightClamp;
 			}
 		}
 
@@ -391,11 +451,11 @@ public final class PerspectiveRasterizer extends AbstractRasterizer {
 			maxY = dy0;
 		}
 
-		if (maxY <= 0 || minY >= PRECISE_HEIGHT) {
+		if (maxY <= 0 || minY >= preciseHeight) {
 			return BOUNDS_OUTSIDE_OR_TOO_SMALL;
 		}
 
-		if (maxX <= 0 || minX >= PRECISE_WIDTH) {
+		if (maxX <= 0 || minX >= preciseWidth) {
 			return BOUNDS_OUTSIDE_OR_TOO_SMALL;
 		}
 
@@ -403,11 +463,11 @@ public final class PerspectiveRasterizer extends AbstractRasterizer {
 			minX = 0;
 		}
 
-		if (maxX >= PRECISE_WIDTH_CLAMP) {
-			maxX = PRECISE_WIDTH_CLAMP;
+		if (maxX >= preciseWidthClamp) {
+			maxX = preciseWidthClamp;
 
-			if (minX > PRECISE_WIDTH_CLAMP) {
-				minX = PRECISE_WIDTH_CLAMP;
+			if (minX > preciseWidthClamp) {
+				minX = preciseWidthClamp;
 			}
 		}
 
@@ -415,11 +475,11 @@ public final class PerspectiveRasterizer extends AbstractRasterizer {
 			minY = 0;
 		}
 
-		if (maxY >= PRECISE_HEIGHT_CLAMP) {
-			maxY = PRECISE_HEIGHT_CLAMP;
+		if (maxY >= preciseHeightClamp) {
+			maxY = preciseHeightClamp;
 
-			if (minY > PRECISE_HEIGHT_CLAMP) {
-				minY = PRECISE_HEIGHT_CLAMP;
+			if (minY > preciseHeightClamp) {
+				minY = preciseHeightClamp;
 			}
 		}
 
@@ -541,11 +601,11 @@ public final class PerspectiveRasterizer extends AbstractRasterizer {
 			maxY = dy0;
 		}
 
-		if (maxY <= 0 || minY >= PRECISE_HEIGHT) {
+		if (maxY <= 0 || minY >= preciseHeight) {
 			return BOUNDS_OUTSIDE_OR_TOO_SMALL;
 		}
 
-		if (maxX <= 0 || minX >= PRECISE_WIDTH) {
+		if (maxX <= 0 || minX >= preciseWidth) {
 			return BOUNDS_OUTSIDE_OR_TOO_SMALL;
 		}
 
@@ -553,11 +613,11 @@ public final class PerspectiveRasterizer extends AbstractRasterizer {
 			minX = 0;
 		}
 
-		if (maxX >= PRECISE_WIDTH_CLAMP) {
-			maxX = PRECISE_WIDTH_CLAMP;
+		if (maxX >= preciseWidthClamp) {
+			maxX = preciseWidthClamp;
 
-			if (minX > PRECISE_WIDTH_CLAMP) {
-				minX = PRECISE_WIDTH_CLAMP;
+			if (minX > preciseWidthClamp) {
+				minX = preciseWidthClamp;
 			}
 		}
 
@@ -565,11 +625,11 @@ public final class PerspectiveRasterizer extends AbstractRasterizer {
 			minY = 0;
 		}
 
-		if (maxY >= PRECISE_HEIGHT_CLAMP) {
-			maxY = PRECISE_HEIGHT_CLAMP;
+		if (maxY >= preciseHeightClamp) {
+			maxY = preciseHeightClamp;
 
-			if (minY > PRECISE_HEIGHT_CLAMP) {
-				minY = PRECISE_HEIGHT_CLAMP;
+			if (minY > preciseHeightClamp) {
+				minY = preciseHeightClamp;
 			}
 		}
 
@@ -677,11 +737,11 @@ public final class PerspectiveRasterizer extends AbstractRasterizer {
 			maxY = dy0;
 		}
 
-		if (maxY <= 0 || minY >= PRECISE_HEIGHT) {
+		if (maxY <= 0 || minY >= preciseHeight) {
 			return BOUNDS_OUTSIDE_OR_TOO_SMALL;
 		}
 
-		if (maxX <= 0 || minX >= PRECISE_WIDTH) {
+		if (maxX <= 0 || minX >= preciseWidth) {
 			return BOUNDS_OUTSIDE_OR_TOO_SMALL;
 		}
 
@@ -689,11 +749,11 @@ public final class PerspectiveRasterizer extends AbstractRasterizer {
 			minX = 0;
 		}
 
-		if (maxX >= PRECISE_WIDTH_CLAMP) {
-			maxX = PRECISE_WIDTH_CLAMP;
+		if (maxX >= preciseWidthClamp) {
+			maxX = preciseWidthClamp;
 
-			if (minX > PRECISE_WIDTH_CLAMP) {
-				minX = PRECISE_WIDTH_CLAMP;
+			if (minX > preciseWidthClamp) {
+				minX = preciseWidthClamp;
 			}
 		}
 
@@ -701,11 +761,11 @@ public final class PerspectiveRasterizer extends AbstractRasterizer {
 			minY = 0;
 		}
 
-		if (maxY >= PRECISE_HEIGHT_CLAMP) {
-			maxY = PRECISE_HEIGHT_CLAMP;
+		if (maxY >= preciseHeightClamp) {
+			maxY = preciseHeightClamp;
 
-			if (minY > PRECISE_HEIGHT_CLAMP) {
-				minY = PRECISE_HEIGHT_CLAMP;
+			if (minY > preciseHeightClamp) {
+				minY = preciseHeightClamp;
 			}
 		}
 

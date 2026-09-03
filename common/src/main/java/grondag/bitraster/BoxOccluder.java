@@ -20,10 +20,9 @@ import static grondag.bitraster.Constants.CAMERA_PRECISION_BITS;
 import static grondag.bitraster.Constants.CAMERA_PRECISION_UNITY;
 import static grondag.bitraster.Constants.DOWN;
 import static grondag.bitraster.Constants.EAST;
-import static grondag.bitraster.Constants.EMPTY_BITS;
 import static grondag.bitraster.Constants.NORTH;
+import static grondag.bitraster.Constants.PROJECTED_VERTEX_STRIDE;
 import static grondag.bitraster.Constants.SOUTH;
-import static grondag.bitraster.Constants.TILE_COUNT;
 import static grondag.bitraster.Constants.UP;
 import static grondag.bitraster.Constants.V000;
 import static grondag.bitraster.Constants.V001;
@@ -64,6 +63,43 @@ public abstract class BoxOccluder {
 	private int maxSquaredChunkDistance;
 	private boolean hasNearOccluders = false;
 	private boolean drawNearOccluders = true;
+
+	/**
+	 * Outline of a box as seen from the camera side encoded by the face-visibility outcome: the union of the
+	 * visible faces' quads with their shared edges removed, wound consistently with the quad tables below.
+	 * Drawing or testing this one convex polygon replaces two or three overlapping quads. The quad tables
+	 * remain as the fallback when a corner needs near-plane clipping.
+	 */
+	private static final int[][] SILHOUETTES = new int[64][];
+
+	static {
+		SILHOUETTES[UP] = new int[] { V110, V010, V011, V111 };
+		SILHOUETTES[DOWN] = new int[] { V000, V100, V101, V001 };
+		SILHOUETTES[EAST] = new int[] { V101, V100, V110, V111 };
+		SILHOUETTES[WEST] = new int[] { V000, V001, V011, V010 };
+		SILHOUETTES[NORTH] = new int[] { V100, V000, V010, V110 };
+		SILHOUETTES[SOUTH] = new int[] { V001, V101, V111, V011 };
+		SILHOUETTES[UP | EAST] = new int[] { V110, V010, V011, V111, V101, V100 };
+		SILHOUETTES[UP | WEST] = new int[] { V011, V111, V110, V010, V000, V001 };
+		SILHOUETTES[UP | NORTH] = new int[] { V010, V011, V111, V110, V100, V000 };
+		SILHOUETTES[UP | SOUTH] = new int[] { V111, V110, V010, V011, V001, V101 };
+		SILHOUETTES[DOWN | EAST] = new int[] { V101, V001, V000, V100, V110, V111 };
+		SILHOUETTES[DOWN | WEST] = new int[] { V000, V100, V101, V001, V011, V010 };
+		SILHOUETTES[DOWN | NORTH] = new int[] { V100, V101, V001, V000, V010, V110 };
+		SILHOUETTES[DOWN | SOUTH] = new int[] { V001, V000, V100, V101, V111, V011 };
+		SILHOUETTES[NORTH | EAST] = new int[] { V100, V000, V010, V110, V111, V101 };
+		SILHOUETTES[NORTH | WEST] = new int[] { V010, V110, V100, V000, V001, V011 };
+		SILHOUETTES[SOUTH | EAST] = new int[] { V111, V011, V001, V101, V100, V110 };
+		SILHOUETTES[SOUTH | WEST] = new int[] { V001, V101, V111, V011, V010, V000 };
+		SILHOUETTES[UP | EAST | NORTH] = new int[] { V011, V111, V101, V100, V000, V010 };
+		SILHOUETTES[UP | WEST | NORTH] = new int[] { V111, V110, V100, V000, V001, V011 };
+		SILHOUETTES[UP | EAST | SOUTH] = new int[] { V010, V011, V001, V101, V100, V110 };
+		SILHOUETTES[UP | WEST | SOUTH] = new int[] { V110, V010, V000, V001, V101, V111 };
+		SILHOUETTES[DOWN | EAST | NORTH] = new int[] { V001, V000, V010, V110, V111, V101 };
+		SILHOUETTES[DOWN | WEST | NORTH] = new int[] { V101, V001, V011, V010, V110, V100 };
+		SILHOUETTES[DOWN | EAST | SOUTH] = new int[] { V000, V100, V110, V111, V011, V001 };
+		SILHOUETTES[DOWN | WEST | SOUTH] = new int[] { V100, V101, V111, V011, V010, V000 };
+	}
 
 	public BoxOccluder(AbstractRasterizer raster) {
 		this.raster = raster;
@@ -944,6 +980,28 @@ public abstract class BoxOccluder {
 		drawNearOccluders = val;
 	}
 
+	/** Current buffer width in pixels. */
+	public final int bufferWidth() {
+		return raster.pixelWidth;
+	}
+
+	/** Current buffer height in pixels. */
+	public final int bufferHeight() {
+		return raster.pixelHeight;
+	}
+
+	/**
+	 * Changes the buffer size; call before {@link #prepareScene} since the buffer is discarded.
+	 * @param widthBits tiles across as a power of two, see {@link Constants#DEFAULT_SIZE_BITS}
+	 * @param heightBits tiles down, likewise
+	 */
+	public final void resizeBuffer(int widthBits, int heightBits) {
+		if (widthBits != raster.widthBits() || heightBits != raster.heightBits()) {
+			raster.resize(widthBits, heightBits);
+			forceRedraw = true;
+		}
+	}
+
 	/**
 	 * Force update to new version.
 	 */
@@ -960,9 +1018,7 @@ public abstract class BoxOccluder {
 		offsetY = (int) ((originY << CAMERA_PRECISION_BITS) - viewY);
 		offsetZ = (int) ((originZ << CAMERA_PRECISION_BITS) - viewZ);
 
-		final Matrix4L mvpMatrix = raster.mvpMatrix;
-		mvpMatrix.copyFrom(baseMvpMatrix);
-		mvpMatrix.translate(offsetX, offsetY, offsetZ, CAMERA_PRECISION_BITS);
+		raster.setRegionOffset(offsetX, offsetY, offsetZ);
 	}
 
 	/**
@@ -985,11 +1041,13 @@ public abstract class BoxOccluder {
 			viewX = Math.round(cameraX * CAMERA_PRECISION_UNITY);
 			viewY = Math.round(cameraY * CAMERA_PRECISION_UNITY);
 			viewZ = Math.round(cameraZ * CAMERA_PRECISION_UNITY);
+
+			raster.setMatrix(baseMvpMatrix);
 		}
 
 		if (forceRedraw || this.viewVersion != viewVersion) {
 			this.viewVersion = viewVersion;
-			System.arraycopy(EMPTY_BITS, 0, raster.tiles, 0, TILE_COUNT);
+			raster.clear();
 			forceRedraw = false;
 			hasNearOccluders = false;
 			maxSquaredChunkDistance = 0;
@@ -1066,8 +1124,24 @@ public abstract class BoxOccluder {
 		// Small to moderate are 80% of elapsed time, doesn't seem to be much variation in time
 		//timer.stop(size < 100000);
 
-		//return result;
+		final int[] silhouette = SILHOUETTES[outcome];
+
+		if (silhouette != null && raster.setupBoxVertices(silhouette, x0, y0, z0, x1, y1, z1)) {
+			return raster.isPolygonPartiallyClear(silhouette, silhouette.length);
+		}
+
 		return partiallyClearTests[outcome].apply(x0, y0, z0, x1, y1, z1);
+	}
+
+	/**
+	 * Cheap sufficient test: the centre of a convex box projects inside the box's silhouette, so a clear pixel
+	 * there proves the box visible with one transform. False only means the full test is still needed.
+	 */
+	public final boolean isBoxCenterClear(int packedBox) {
+		final float cx = (PackedBox.x0(packedBox) + PackedBox.x1(packedBox)) * 0.5f;
+		final float cy = (PackedBox.y0(packedBox) + PackedBox.y1(packedBox)) * 0.5f;
+		final float cz = (PackedBox.z0(packedBox) + PackedBox.z1(packedBox)) * 0.5f;
+		return raster.isPointClear(cx, cy, cz);
 	}
 
 	public final boolean isEmptyRegionVisible(int originX, int originY, int originZ, int fuzz) {
@@ -1158,9 +1232,14 @@ public abstract class BoxOccluder {
 			}
 		}
 
-		//timer.start();
-		boxDraws[outcome].apply(x0, y0, z0, x1, y1, z1);
-		//timer.stop(false);
+		final int[] silhouette = SILHOUETTES[outcome];
+
+		if (silhouette != null && raster.setupBoxVertices(silhouette, x0, y0, z0, x1, y1, z1)) {
+			raster.drawPolygon(silhouette, silhouette.length);
+		} else {
+			// some vertex needs near clipping, which only the quad path handles
+			boxDraws[outcome].apply(x0, y0, z0, x1, y1, z1);
+		}
 	}
 
 	public final void occlude(int[] visData) {
@@ -1178,6 +1257,14 @@ public abstract class BoxOccluder {
 				}
 
 				updateDist = true;
+				if (AbstractRasterizer.STATS) {
+					switch (PackedBox.range(box)) {
+						case PackedBox.RANGE_NEAR -> AbstractRasterizer.STAT_D_RANGE0++;
+						case PackedBox.RANGE_MID -> AbstractRasterizer.STAT_D_RANGE1++;
+						case PackedBox.RANGE_FAR -> AbstractRasterizer.STAT_D_RANGE2++;
+						default -> AbstractRasterizer.STAT_D_RANGE3++;
+					}
+				}
 				occludeBox(box);
 			}
 

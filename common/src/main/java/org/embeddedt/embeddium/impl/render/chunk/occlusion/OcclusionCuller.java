@@ -192,7 +192,7 @@ public class OcclusionCuller {
         this.rasterActive = this.rasterOccluder != null && useOcclusionCulling && viewport.getVpMatrix() != null;
 
         if (this.rasterActive) {
-            this.rasterOccluder.prepareScene(frame, viewport);
+            this.rasterOccluder.prepareScene(frame, viewport, searchDistance);
         }
 
         this.process(visitor, viewport, searchDistance, useOcclusionCulling, allowFrustumClamping, frame);
@@ -365,9 +365,7 @@ public class OcclusionCuller {
         boolean hasGeometry =
                 (PackedSectionMetadata.getCompactVisualsFlags(meta) & (1 << RenderVisualsService.HAS_BLOCK_GEOMETRY)) != 0;
 
-        var section = this.lattice.latticeSection[idx];
-        var built = section != null ? section.getBuiltContext() : null;
-        int[] data = built != null ? built.occluderBoxes : null;
+        int[] data = this.lattice.occluderData[idx];
 
         int bounds = data != null ? OccluderBoxBuilder.bounds(data) : PackedBox.FULL_BOX;
 
@@ -375,10 +373,16 @@ public class OcclusionCuller {
         RasterOccluder.SectionVisibility result = occluder.testSection(chunkX << 4, chunkY << 4, chunkZ << 4, squaredChunkDist, bounds);
 
         if (result == RasterOccluder.SectionVisibility.VISIBLE && hasGeometry && data != null) {
-            occluder.occlude(data);
+            occluder.occludeSection(data);
         }
 
         return result;
+    }
+
+    /** Current raster buffer size as {@code width x height} in pixels, or null when the raster is off. */
+    public String rasterBufferSize() {
+        return this.rasterOccluder == null ? null
+                : this.rasterOccluder.bufferWidth() + "x" + this.rasterOccluder.bufferHeight();
     }
 
     public int rasterBacktrackCount() {

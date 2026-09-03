@@ -16,6 +16,11 @@
 
 package grondag.bitraster;
 
+import java.util.Arrays;
+
+import static grondag.bitraster.Constants.MIN_SIZE_BITS;
+import static grondag.bitraster.Constants.MAX_SIZE_BITS;
+import static grondag.bitraster.Constants.PRECISE_PIXEL_CENTER;
 import static grondag.bitraster.Constants.BOUNDS_IN;
 import static grondag.bitraster.Constants.BOUNDS_OUTSIDE_OR_TOO_SMALL;
 import static grondag.bitraster.Constants.EDGE_BOTTOM;
@@ -102,7 +107,6 @@ import static grondag.bitraster.Constants.EVENT_0123_RRLR;
 import static grondag.bitraster.Constants.EVENT_0123_RRRF;
 import static grondag.bitraster.Constants.EVENT_0123_RRRL;
 import static grondag.bitraster.Constants.EVENT_0123_RRRR;
-import static grondag.bitraster.Constants.EVENT_DATA_LENGTH;
 import static grondag.bitraster.Constants.EVENT_POSITION_MASK;
 import static grondag.bitraster.Constants.IDX_AX0;
 import static grondag.bitraster.Constants.IDX_AX1;
@@ -120,13 +124,14 @@ import static grondag.bitraster.Constants.IDX_DX0;
 import static grondag.bitraster.Constants.IDX_DX1;
 import static grondag.bitraster.Constants.IDX_DY0;
 import static grondag.bitraster.Constants.IDX_DY1;
-import static grondag.bitraster.Constants.MAX_PIXEL_Y;
-import static grondag.bitraster.Constants.PIXEL_HEIGHT;
-import static grondag.bitraster.Constants.PIXEL_WIDTH;
-import static grondag.bitraster.Constants.PRECISE_HEIGHT;
-import static grondag.bitraster.Constants.PRECISE_HEIGHT_CLAMP;
-import static grondag.bitraster.Constants.PRECISE_WIDTH;
-import static grondag.bitraster.Constants.PRECISE_WIDTH_CLAMP;
+import static grondag.bitraster.Constants.TEST_DILATION_PIXELS;
+import static grondag.bitraster.Constants.EVENT_0_FLAT;
+import static grondag.bitraster.Constants.EVENT_0_LEFT;
+import static grondag.bitraster.Constants.TILE_PIXEL_INDEX_MASK;
+import static grondag.bitraster.Constants.A_ZERO;
+import static grondag.bitraster.Constants.A_POSITIVE;
+import static grondag.bitraster.Constants.IDX_EX0;
+import static grondag.bitraster.Constants.IDX_FX0;
 import static grondag.bitraster.Constants.PRECISION_BITS;
 import static grondag.bitraster.Constants.PV_PX;
 import static grondag.bitraster.Constants.PV_PY;
@@ -135,22 +140,32 @@ import static grondag.bitraster.Constants.PV_Z;
 import static grondag.bitraster.Constants.SCANT_PRECISE_PIXEL_CENTER;
 import static grondag.bitraster.Constants.TILE_AXIS_MASK;
 import static grondag.bitraster.Constants.TILE_AXIS_SHIFT;
-import static grondag.bitraster.Constants.TILE_COUNT;
-import static grondag.bitraster.Constants.TILE_HEIGHT_MASK;
-import static grondag.bitraster.Constants.TILE_WIDTH;
-import static grondag.bitraster.Constants.TILE_WIDTH_BITS;
-import static grondag.bitraster.Constants.TILE_WIDTH_MASK;
 import static grondag.bitraster.Constants.VERTEX_DATA_LENGTH;
-import static grondag.bitraster.Indexer.tileIndexFromPixelXY;
 
 // Some elements are adapted from content found at
 // https://fgiesen.wordpress.com/2013/02/17/optimizing-sw-occlusion-culling-index/
 // by Fabian “ryg” Giesen. That content is in the public domain.
 public abstract class AbstractRasterizer {
 	final Matrix4L mvpMatrix = new Matrix4L();
+
+	/** Float copy of the scene's view-projection matrix, without any per-region translation. */
+	float m00, m01, m02, m03, m10, m11, m12, m13, m20, m21, m22, m23, m30, m31, m32, m33;
+
+	/** Region origin relative to the camera, in blocks. Added to vertex positions before transformation. */
+	float offsetX, offsetY, offsetZ;
 	final int[] vertexData = new int[VERTEX_DATA_LENGTH];
-	final int[] eventData = new int[EVENT_DATA_LENGTH];
-	final long[] tiles = new long[TILE_COUNT];
+	// CELERITAS: buffer geometry is per instance so each axis can follow render distance and field of view.
+	// The hot loops use only shifts and masks with these, which measured no slower than folded constants.
+	int widthBits, heightBits;
+	int tileWidthBits, tileWidthMask, tileCount;
+	int pixelWidth, pixelHeight, lastPixelX, lastPixelY, halfPixelWidth, halfPixelHeight;
+	int preciseWidth, preciseHeight, halfPreciseWidth, halfPreciseHeight, preciseWidthClamp, preciseHeightClamp;
+
+	int[] eventData;
+	long[] tiles;
+
+	/** One bit per tile, set once the tile is fully covered, so scans can skip covered runs 64 tiles at a time. */
+	long[] fullBits;
 	final EventFiller[] EVENT_FILLERS = new EventFiller[0x1000];
 
 	/** Bounds of current triangle - pixel coordinates. */
@@ -162,6 +177,39 @@ public abstract class AbstractRasterizer {
 	protected int saveTileIndex;
 	/** Control iteration in populateEvents_ methods. */
 	protected int eventY0, eventLimit;
+
+	/** Edge classification of the current quad, selecting its {@link #EVENT_FILLERS} entry. */
+	protected int eventKey;
+
+	/** Inclusive range of tile columns fully covered by the quad on every row of the current band; empty when first > last. */
+	protected int bandInnerFirst, bandInnerLast;
+
+	/** Per-edge intercept at y = 0 and step per pixel row, 20-bit fixed point. See {@link #prepareEvents}. */
+	protected boolean edgesReady;
+	protected final long[] edgeX0 = new long[6];
+	protected final long[] edgeStep = new long[6];
+
+	/** Vertex-data slot of each edge of the current polygon, in order. */
+	private static final int[] EDGE_SLOTS = { IDX_AX0, IDX_BX0, IDX_CX0, IDX_DX0, IDX_EX0, IDX_FX0 };
+
+	/**
+	 * True when the current polygon was set up by {@link #preparePolygonNoClip} and its events come from the
+	 * generic filler rather than the quad {@link #EVENT_FILLERS} table.
+	 */
+	protected boolean genericEvents;
+
+	/**
+	 * True while testing: the polygon is grown by one pixel on every side so a visible strip thinner than the
+	 * pixel pitch, which pixel-centre sampling would miss, still reaches a sampled pixel. Drawing never dilates,
+	 * or abutting occluders would double-cover and hide the seams between them.
+	 */
+	protected boolean dilate;
+	private final int[] leftEdges = new int[6];
+	private final int[] rightEdges = new int[6];
+	private final int[] flatPositions = new int[6];
+	private final int[] flatSlots = new int[6];
+	private int leftCount, rightCount, flatCount;
+	private final long[] leftX0 = new long[3], leftStep = new long[3], rightX0 = new long[3], rightStep = new long[3];
 
 	{
 		EVENT_FILLERS[EVENT_0123_RRRR] = () -> {
@@ -175,7 +223,7 @@ public abstract class AbstractRasterizer {
 		EVENT_FILLERS[EVENT_0123_FRRR] = () -> {
 			populateLeftEvents();
 			populateRightEvents3(IDX_BX0, IDX_CX0, IDX_DX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
+			populateFlatEvents(pos0, IDX_AX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RLRR] = () -> {
 			populateLeftEvents(IDX_BX0);
@@ -188,23 +236,23 @@ public abstract class AbstractRasterizer {
 		EVENT_FILLERS[EVENT_0123_FLRR] = () -> {
 			populateLeftEvents(IDX_BX0);
 			populateRightEvents2(IDX_CX0, IDX_DX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
+			populateFlatEvents(pos0, IDX_AX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RFRR] = () -> {
 			populateLeftEvents();
 			populateRightEvents3(IDX_AX0, IDX_CX0, IDX_DX0);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
+			populateFlatEvents(pos1, IDX_BX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LFRR] = () -> {
 			populateLeftEvents(IDX_AX0);
 			populateRightEvents2(IDX_CX0, IDX_DX0);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
+			populateFlatEvents(pos1, IDX_BX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FFRR] = () -> {
 			populateLeftEvents();
 			populateRightEvents2(IDX_CX0, IDX_DX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos1, IDX_BX0);
 		};
 
 		EVENT_FILLERS[EVENT_0123_RRLR] = () -> {
@@ -218,7 +266,7 @@ public abstract class AbstractRasterizer {
 		EVENT_FILLERS[EVENT_0123_FRLR] = () -> {
 			populateLeftEvents(IDX_CX0);
 			populateRightEvents2(IDX_BX0, IDX_DX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
+			populateFlatEvents(pos0, IDX_AX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RLLR] = () -> {
 			populateLeftEvents2(IDX_BX0, IDX_CX0);
@@ -231,75 +279,75 @@ public abstract class AbstractRasterizer {
 		EVENT_FILLERS[EVENT_0123_FLLR] = () -> {
 			populateLeftEvents2(IDX_BX0, IDX_CX0);
 			populateRightEvents(IDX_DX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
+			populateFlatEvents(pos0, IDX_AX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RFLR] = () -> {
 			populateLeftEvents(IDX_CX0);
 			populateRightEvents2(IDX_AX0, IDX_DX0);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
+			populateFlatEvents(pos1, IDX_BX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LFLR] = () -> {
 			populateLeftEvents2(IDX_AX0, IDX_CX0);
 			populateRightEvents(IDX_DX0);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
+			populateFlatEvents(pos1, IDX_BX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FFLR] = () -> {
 			populateLeftEvents(IDX_CX0);
 			populateRightEvents(IDX_DX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos1, IDX_BX0);
 		};
 
 		EVENT_FILLERS[EVENT_0123_LRFR] = () -> {
 			populateLeftEvents(IDX_AX0);
 			populateRightEvents2(IDX_BX0, IDX_DX0);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RRFR] = () -> {
 			populateLeftEvents();
 			populateRightEvents3(IDX_AX0, IDX_BX0, IDX_DX0);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FRFR] = () -> {
 			populateLeftEvents();
 			populateRightEvents2(IDX_BX0, IDX_DX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RLFR] = () -> {
 			populateLeftEvents(IDX_BX0);
 			populateRightEvents2(IDX_AX0, IDX_DX0);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LLFR] = () -> {
 			populateLeftEvents2(IDX_AX0, IDX_BX0);
 			populateRightEvents(IDX_DX0);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FLFR] = () -> {
 			populateLeftEvents(IDX_BX0);
 			populateRightEvents(IDX_DX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RFFR] = () -> {
 			populateLeftEvents();
 			populateRightEvents2(IDX_AX0, IDX_DX0);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos1, IDX_BX0);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LFFR] = () -> {
 			populateLeftEvents(IDX_AX0);
 			populateRightEvents(IDX_DX0);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos1, IDX_BX0);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FFFR] = () -> {
 			populateLeftEvents();
 			populateRightEvents(IDX_DX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos1, IDX_BX0);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 
 		EVENT_FILLERS[EVENT_0123_RRRL] = () -> {
@@ -313,7 +361,7 @@ public abstract class AbstractRasterizer {
 		EVENT_FILLERS[EVENT_0123_FRRL] = () -> {
 			populateLeftEvents(IDX_DX0);
 			populateRightEvents2(IDX_BX0, IDX_CX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
+			populateFlatEvents(pos0, IDX_AX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RLRL] = () -> {
 			populateLeftEvents2(IDX_BX0, IDX_DX0);
@@ -326,23 +374,23 @@ public abstract class AbstractRasterizer {
 		EVENT_FILLERS[EVENT_0123_FLRL] = () -> {
 			populateLeftEvents2(IDX_BX0, IDX_DX0);
 			populateRightEvents(IDX_CX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
+			populateFlatEvents(pos0, IDX_AX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RFRL] = () -> {
 			populateLeftEvents(IDX_DX0);
 			populateRightEvents2(IDX_AX0, IDX_CX0);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
+			populateFlatEvents(pos1, IDX_BX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LFRL] = () -> {
 			populateLeftEvents2(IDX_AX0, IDX_DX0);
 			populateRightEvents(IDX_CX0);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
+			populateFlatEvents(pos1, IDX_BX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FFRL] = () -> {
 			populateLeftEvents(IDX_DX0);
 			populateRightEvents(IDX_CX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos1, IDX_BX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RRLL] = () -> {
 			populateLeftEvents2(IDX_CX0, IDX_DX0);
@@ -355,7 +403,7 @@ public abstract class AbstractRasterizer {
 		EVENT_FILLERS[EVENT_0123_FRLL] = () -> {
 			populateLeftEvents2(IDX_CX0, IDX_DX0);
 			populateRightEvents(IDX_BX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
+			populateFlatEvents(pos0, IDX_AX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RLLL] = () -> {
 			populateLeftEvents3(IDX_BX0, IDX_CX0, IDX_DX0);
@@ -368,251 +416,343 @@ public abstract class AbstractRasterizer {
 		EVENT_FILLERS[EVENT_0123_FLLL] = () -> {
 			populateLeftEvents3(IDX_BX0, IDX_CX0, IDX_DX0);
 			populateRightEvents();
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
+			populateFlatEvents(pos0, IDX_AX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RFLL] = () -> {
 			populateLeftEvents2(IDX_CX0, IDX_DX0);
 			populateRightEvents(IDX_AX0);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
+			populateFlatEvents(pos1, IDX_BX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LFLL] = () -> {
 			populateLeftEvents3(IDX_AX0, IDX_CX0, IDX_DX0);
 			populateRightEvents();
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
+			populateFlatEvents(pos1, IDX_BX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FFLL] = () -> {
 			populateLeftEvents2(IDX_CX0, IDX_DX0);
 			populateRightEvents();
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos1, IDX_BX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LRFL] = () -> {
 			populateLeftEvents2(IDX_AX0, IDX_DX0);
 			populateRightEvents(IDX_BX0);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RRFL] = () -> {
 			populateLeftEvents(IDX_DX0);
 			populateRightEvents2(IDX_AX0, IDX_BX0);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FRFL] = () -> {
 			populateLeftEvents(IDX_DX0);
 			populateRightEvents(IDX_BX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RLFL] = () -> {
 			populateLeftEvents2(IDX_BX0, IDX_DX0);
 			populateRightEvents(IDX_AX0);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LLFL] = () -> {
 			populateLeftEvents3(IDX_AX0, IDX_BX0, IDX_DX0);
 			populateRightEvents();
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FLFL] = () -> {
 			populateLeftEvents2(IDX_BX0, IDX_DX0);
 			populateRightEvents();
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RFFL] = () -> {
 			populateLeftEvents(IDX_DX0);
 			populateRightEvents(IDX_AX0);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos1, IDX_BX0);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LFFL] = () -> {
 			populateLeftEvents2(IDX_AX0, IDX_DX0);
 			populateRightEvents();
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos1, IDX_BX0);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FFFL] = () -> {
 			populateLeftEvents(IDX_DX0);
 			populateRightEvents();
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos1, IDX_BX0);
+			populateFlatEvents(pos2, IDX_CX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RRRF] = () -> {
 			populateLeftEvents();
 			populateRightEvents3(IDX_AX0, IDX_BX0, IDX_CX0);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LRRF] = () -> {
 			populateLeftEvents(IDX_AX0);
 			populateRightEvents2(IDX_BX0, IDX_CX0);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FRRF] = () -> {
 			populateLeftEvents();
 			populateRightEvents2(IDX_BX0, IDX_CX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RLRF] = () -> {
 			populateLeftEvents(IDX_BX0);
 			populateRightEvents2(IDX_AX0, IDX_CX0);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LLRF] = () -> {
 			populateLeftEvents2(IDX_AX0, IDX_BX0);
 			populateRightEvents(IDX_CX0);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FLRF] = () -> {
 			populateLeftEvents(IDX_BX0);
 			populateRightEvents(IDX_CX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RFRF] = () -> {
 			populateLeftEvents();
 			populateRightEvents2(IDX_AX0, IDX_CX0);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos1, IDX_BX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LFRF] = () -> {
 			populateLeftEvents(IDX_AX0);
 			populateRightEvents(IDX_CX0);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos1, IDX_BX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FFRF] = () -> {
 			populateLeftEvents();
 			populateRightEvents(IDX_CX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos1, IDX_BX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RRLF] = () -> {
 			populateLeftEvents(IDX_CX0);
 			populateRightEvents2(IDX_AX0, IDX_BX0);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LRLF] = () -> {
 			populateLeftEvents2(IDX_AX0, IDX_CX0);
 			populateRightEvents(IDX_BX0);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FRLF] = () -> {
 			populateLeftEvents(IDX_CX0);
 			populateRightEvents(IDX_BX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RLLF] = () -> {
 			populateLeftEvents2(IDX_BX0, IDX_CX0);
 			populateRightEvents(IDX_AX0);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LLLF] = () -> {
 			populateLeftEvents3(IDX_AX0, IDX_BX0, IDX_CX0);
 			populateRightEvents();
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FLLF] = () -> {
 			populateLeftEvents2(IDX_BX0, IDX_CX0);
 			populateRightEvents();
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RFLF] = () -> {
 			populateLeftEvents(IDX_CX0);
 			populateRightEvents(IDX_AX0);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos1, IDX_BX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LFLF] = () -> {
 			populateLeftEvents2(IDX_AX0, IDX_CX0);
 			populateRightEvents();
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos1, IDX_BX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FFLF] = () -> {
 			populateLeftEvents(IDX_CX0);
 			populateRightEvents();
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos1, IDX_BX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LRFF] = () -> {
 			populateLeftEvents(IDX_AX0);
 			populateRightEvents(IDX_BX0);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos2, IDX_CX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RRFF] = () -> {
 			populateLeftEvents();
 			populateRightEvents2(IDX_AX0, IDX_BX0);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos2, IDX_CX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FRFF] = () -> {
 			populateLeftEvents();
 			populateRightEvents(IDX_BX0);
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos2, IDX_CX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RLFF] = () -> {
 			populateLeftEvents(IDX_BX0);
 			populateRightEvents(IDX_AX0);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos2, IDX_CX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LLFF] = () -> {
 			populateLeftEvents2(IDX_AX0, IDX_BX0);
 			populateRightEvents();
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos2, IDX_CX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FLFF] = () -> {
 			populateLeftEvents(IDX_BX0);
 			populateRightEvents();
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos2, IDX_CX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_RFFF] = () -> {
 			populateLeftEvents();
 			populateRightEvents(IDX_AX0);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos1, IDX_BX0);
+			populateFlatEvents(pos2, IDX_CX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_LFFF] = () -> {
 			populateLeftEvents(IDX_AX0);
 			populateRightEvents();
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos1, IDX_BX0);
+			populateFlatEvents(pos2, IDX_CX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 		EVENT_FILLERS[EVENT_0123_FFFF] = () -> {
 			// fill it
 			populateLeftEvents();
 			populateRightEvents();
-			populateFlatEvents(pos0, vertexData[IDX_AY0]);
-			populateFlatEvents(pos1, vertexData[IDX_BY0]);
-			populateFlatEvents(pos2, vertexData[IDX_CY0]);
-			populateFlatEvents(pos3, vertexData[IDX_DY0]);
+			populateFlatEvents(pos0, IDX_AX0);
+			populateFlatEvents(pos1, IDX_BX0);
+			populateFlatEvents(pos2, IDX_CX0);
+			populateFlatEvents(pos3, IDX_DX0);
 		};
 	}
 
-	final void copyFrom(AbstractRasterizer source) {
-		mvpMatrix.copyFrom(source.mvpMatrix);
-		System.arraycopy(source.vertexData, 0, vertexData, 0, VERTEX_DATA_LENGTH);
-		System.arraycopy(source.eventData, 0, eventData, 0, EVENT_DATA_LENGTH);
-		System.arraycopy(source.tiles, 0, tiles, 0, TILE_COUNT);
+	AbstractRasterizer(int widthBits, int heightBits) {
+		resize(widthBits, heightBits);
 	}
 
+	/** {@return the buffer width as a power of two of tiles; pixels are eight times that} */
+	public final int widthBits() {
+		return widthBits;
+	}
+
+	/** {@return the buffer height as a power of two of tiles; pixels are eight times that} */
+	public final int heightBits() {
+		return heightBits;
+	}
+
+	/**
+	 * Sets the buffer to {@code 8 << widthBits} by {@code 8 << heightBits} pixels, reallocating and clearing it
+	 * if the size changed. Safe between frames only: the current polygon and scene contents are discarded.
+	 */
+	public final void resize(int widthBits, int heightBits) {
+		if (widthBits < MIN_SIZE_BITS || widthBits > MAX_SIZE_BITS || heightBits < MIN_SIZE_BITS || heightBits > MAX_SIZE_BITS) {
+			throw new IllegalArgumentException("unsupported buffer size bits " + widthBits + "x" + heightBits);
+		}
+
+		if (this.widthBits == widthBits && this.heightBits == heightBits && tiles != null) {
+			return;
+		}
+
+		this.widthBits = widthBits;
+		this.heightBits = heightBits;
+		tileWidthBits = widthBits;
+		tileWidthMask = (1 << widthBits) - 1;
+		tileCount = 1 << (widthBits + heightBits);
+		pixelWidth = 1 << (widthBits + TILE_AXIS_SHIFT);
+		pixelHeight = 1 << (heightBits + TILE_AXIS_SHIFT);
+		lastPixelX = pixelWidth - 1;
+		lastPixelY = pixelHeight - 1;
+		halfPixelWidth = pixelWidth >> 1;
+		halfPixelHeight = pixelHeight >> 1;
+		preciseWidth = pixelWidth << PRECISION_BITS;
+		preciseHeight = pixelHeight << PRECISION_BITS;
+		halfPreciseWidth = preciseWidth >> 1;
+		halfPreciseHeight = preciseHeight >> 1;
+		// clamp to this to ensure value + half pixel rounds down to last pixel
+		preciseWidthClamp = preciseWidth - PRECISE_PIXEL_CENTER;
+		preciseHeightClamp = preciseHeight - PRECISE_PIXEL_CENTER;
+
+		eventData = new int[pixelHeight * 2];
+		tiles = new long[tileCount];
+		fullBits = new long[tileCount >> 6];
+	}
+
+	/** Marks every pixel clear. */
+	final void clear() {
+		Arrays.fill(tiles, 0L);
+		Arrays.fill(fullBits, 0L);
+	}
+
+	final int tileIndexFromPixelXY(int x, int y) {
+		return (x >>> TILE_AXIS_SHIFT) | ((y >>> TILE_AXIS_SHIFT) << tileWidthBits);
+	}
+
+	/** Loads the scene matrix; regions are then positioned with {@link #setRegionOffset}. */
+	final void setMatrix(Matrix4L m) {
+		mvpMatrix.copyFrom(m);
+		m00 = m.a00f(); m01 = m.a01f(); m02 = m.a02f(); m03 = m.a03f();
+		m10 = m.a10f(); m11 = m.a11f(); m12 = m.a12f(); m13 = m.a13f();
+		m20 = m.a20f(); m21 = m.a21f(); m22 = m.a22f(); m23 = m.a23f();
+		m30 = m.a30f(); m31 = m.a31f(); m32 = m.a32f(); m33 = m.a33f();
+	}
+
+	/** @param x region origin relative to the camera, in {@link Constants#CAMERA_PRECISION_BITS} fixed point */
+	final void setRegionOffset(int x, int y, int z) {
+		final float scale = 1f / Constants.CAMERA_PRECISION_UNITY;
+		offsetX = x * scale;
+		offsetY = y * scale;
+		offsetZ = z * scale;
+	}
+
+	final void copyFrom(AbstractRasterizer source) {
+		resize(source.widthBits, source.heightBits);
+		setMatrix(source.mvpMatrix);
+		offsetX = source.offsetX;
+		offsetY = source.offsetY;
+		offsetZ = source.offsetZ;
+		System.arraycopy(source.vertexData, 0, vertexData, 0, VERTEX_DATA_LENGTH);
+		System.arraycopy(source.eventData, 0, eventData, 0, eventData.length);
+		System.arraycopy(source.tiles, 0, tiles, 0, tileCount);
+		System.arraycopy(source.fullBits, 0, fullBits, 0, tileCount >> 6);
+	}
+
+	// CELERITAS: work counters for RasterStatsReport. STATS is a constant so the JIT drops the increments when off.
+	public static final boolean STATS = Boolean.getBoolean("bitraster.stats");
+	public static long STAT_D_NOOP, STAT_D_RANGE0, STAT_D_RANGE1, STAT_D_RANGE2, STAT_D_RANGE3;
+	public static long STAT_T_EMPTY, STAT_T_INNER, STAT_T_COVER, STAT_T_HIDDEN, STAT_D_INNER, STAT_D_COVER;
+	public static long STAT_DRAW_QUADS, STAT_TEST_QUADS, STAT_TEST_TILES, STAT_EVENT_ROWS, STAT_DRAW_CALLS, STAT_TEST_CALLS;
+
 	final void drawQuad(int v0, int v1, int v2, int v3) {
+		if (STATS) STAT_DRAW_CALLS++;
+		dilate = false;
 		if (prepareBounds(v0, v1, v2, v3) == BOUNDS_OUTSIDE_OR_TOO_SMALL) {
 			return;
 		}
+		if (STATS) STAT_DRAW_QUADS++;
 
 		// Don't draw single points
 		if (minPixelX == maxPixelX && minPixelY == maxPixelY) {
@@ -623,55 +763,90 @@ public abstract class AbstractRasterizer {
 	}
 
 	final boolean isQuadPartiallyClear(int v0, int v1, int v2, int v3) {
+		if (STATS) STAT_TEST_CALLS++;
+		dilate = true;
 		if (prepareBounds(v0, v1, v2, v3) == BOUNDS_OUTSIDE_OR_TOO_SMALL) {
 			return false;
 		}
+		if (STATS) STAT_TEST_QUADS++;
 
-		final int px = minPixelX;
-		final int py = minPixelY;
+		dilateBounds();
+		return isQuadPartiallyClear();
+	}
 
-		if (px == maxPixelX && py == maxPixelY) {
-			return px >= 0 && py >= 0 && px < PIXEL_WIDTH && py < PIXEL_HEIGHT && isPixelClear(px, py);
-		} else {
-			return isQuadPartiallyClear();
-		}
+	/** Grows the pixel bounds of a test polygon by one on every side, within the screen. */
+	private void dilateBounds() {
+		minPixelX = Math.max(0, minPixelX - TEST_DILATION_PIXELS);
+		minPixelY = Math.max(0, minPixelY - TEST_DILATION_PIXELS);
+		maxPixelX = Math.min(lastPixelX, maxPixelX + TEST_DILATION_PIXELS);
+		maxPixelY = Math.min(lastPixelY, maxPixelY + TEST_DILATION_PIXELS);
 	}
 
 	final boolean isQuadPartiallyClear() {
 		final int minTileX = minPixelX >> TILE_AXIS_SHIFT;
 		final int maxTileX = maxPixelX >> TILE_AXIS_SHIFT;
-		final int maxTileY = (maxPixelY >> TILE_AXIS_SHIFT) << TILE_WIDTH_BITS;
+		final int minTileY = minPixelY >> TILE_AXIS_SHIFT;
+		final int maxTileY = maxPixelY >> TILE_AXIS_SHIFT;
 		final long[] tiles = this.tiles;
+		final long[] fullBits = this.fullBits;
 
-		int tileIndex = tileIndexFromPixelXY(minPixelX, minPixelY);
-		int xLimit = maxTileX;
-		int xInc = 1;
+		for (int tileY = minTileY; tileY <= maxTileY; tileY++) {
+			final int rowBase = tileY << tileWidthBits;
+			final int last = rowBase + maxTileX;
+			boolean populated = false;
+			int innerFirst = 0, innerLast = -1;
 
-		while (true) {
-			final long word = tiles[tileIndex];
+			for (int tileIndex = rowBase + minTileX; tileIndex <= last; tileIndex++) {
+				// jump to the next tile that is not already fully covered
+				final long open = ~fullBits[tileIndex >> 6] >>> (tileIndex & 63);
 
-			if (word != -1L && (~word & computeTileCoverage(tileIndex)) != 0) {
-				return true;
-			}
-
-			if ((tileIndex & TILE_WIDTH_MASK) == xLimit) {
-				if ((tileIndex & TILE_HEIGHT_MASK) == maxTileY) {
-					return false;
-				} else {
-					// move up
-					tileIndex += TILE_WIDTH;
-					// flip x order
-					xLimit = xLimit == maxTileX ? minTileX : maxTileX;
-					xInc = -xInc;
+				if (open == 0) {
+					tileIndex |= 63;
+					continue;
 				}
-			} else {
-				// move left or right
-				tileIndex += xInc;
+
+				tileIndex += Long.numberOfTrailingZeros(open);
+
+				if (tileIndex > last) {
+					break;
+				}
+
+				if (STATS) STAT_TEST_TILES++;
+				final long word = tiles[tileIndex];
+
+				// nothing drawn here yet; the quad's bounds reach this tile, so treat it as clear without
+				// rasterizing. slightly optimistic at silhouette corners, which only ever under-culls.
+				if (word == 0L) {
+					if (STATS) STAT_T_EMPTY++;
+					return true;
+				}
+
+				if (!populated) {
+					populateBand(tileY);
+					populated = true;
+					innerFirst = rowBase + bandInnerFirst;
+					innerLast = rowBase + bandInnerLast;
+				}
+
+				// interior tiles are fully covered by the quad, and this one is not fully drawn
+				if (tileIndex >= innerFirst && tileIndex <= innerLast) {
+					if (STATS) STAT_T_INNER++;
+					return true;
+				}
+
+				if ((~word & computeTileCoverage(tileIndex)) != 0) {
+					if (STATS) STAT_T_COVER++;
+					return true;
+				}
 			}
 		}
+
+		if (STATS) STAT_T_HIDDEN++;
+		return false;
 	}
 
 	final boolean isQuadPartiallyOccluded(int v0, int v1, int v2, int v3) {
+		dilate = false;
 		if (prepareBounds(v0, v1, v2, v3) == BOUNDS_OUTSIDE_OR_TOO_SMALL) {
 			return false;
 		}
@@ -680,7 +855,7 @@ public abstract class AbstractRasterizer {
 		final int py = minPixelY;
 
 		if (px == maxPixelX && py == maxPixelY) {
-			return px >= 0 && py >= 0 && px < PIXEL_WIDTH && py < PIXEL_HEIGHT && isPixelSet(px, py);
+			return px >= 0 && py >= 0 && px < pixelWidth && py < pixelHeight && isPixelSet(px, py);
 		} else {
 			return isQuadPartiallyOccluded();
 		}
@@ -689,111 +864,163 @@ public abstract class AbstractRasterizer {
 	final boolean isQuadPartiallyOccluded() {
 		final int minTileX = minPixelX >> TILE_AXIS_SHIFT;
 		final int maxTileX = maxPixelX >> TILE_AXIS_SHIFT;
-		final int maxTileY = (maxPixelY >> TILE_AXIS_SHIFT) << TILE_WIDTH_BITS;
+		final int minTileY = minPixelY >> TILE_AXIS_SHIFT;
+		final int maxTileY = maxPixelY >> TILE_AXIS_SHIFT;
 		final long[] tiles = this.tiles;
 
-		int tileIndex = tileIndexFromPixelXY(minPixelX, minPixelY);
-		int xLimit = maxTileX;
-		int xInc = 1;
+		for (int tileY = minTileY; tileY <= maxTileY; tileY++) {
+			final int rowBase = tileY << tileWidthBits;
+			boolean populated = false;
 
-		while (true) {
-			final long word = tiles[tileIndex];
+			for (int tileX = minTileX; tileX <= maxTileX; tileX++) {
+				final int tileIndex = rowBase + tileX;
+				final long word = tiles[tileIndex];
 
-			if (word != 0 && (word & computeTileCoverage(tileIndex)) != 0) {
-				return true;
-			}
-
-			if ((tileIndex & TILE_WIDTH_MASK) == xLimit) {
-				if ((tileIndex & TILE_HEIGHT_MASK) == maxTileY) {
-					return false;
-				} else {
-					// move up
-					tileIndex += TILE_WIDTH;
-					// flip x order
-					xLimit = xLimit == maxTileX ? minTileX : maxTileX;
-					xInc = -xInc;
+				if (word == 0L) {
+					continue;
 				}
-			} else {
-				// move left or right
-				tileIndex += xInc;
+
+				if (!populated) {
+					populateBand(tileY);
+					populated = true;
+				}
+
+				if ((word & computeTileCoverage(tileIndex)) != 0) {
+					return true;
+				}
 			}
 		}
+
+		return false;
 	}
 
 	final void drawQuad() {
 		final int minTileX = minPixelX >> TILE_AXIS_SHIFT;
 		final int maxTileX = maxPixelX >> TILE_AXIS_SHIFT;
-		final int maxTileY = (maxPixelY >> TILE_AXIS_SHIFT) << TILE_WIDTH_BITS;
+		final int minTileY = minPixelY >> TILE_AXIS_SHIFT;
+		final int maxTileY = maxPixelY >> TILE_AXIS_SHIFT;
 		final long[] tiles = this.tiles;
+		final long[] fullBits = this.fullBits;
+		for (int tileY = minTileY; tileY <= maxTileY; tileY++) {
+			final int rowBase = tileY << tileWidthBits;
+			final int last = rowBase + maxTileX;
+			boolean populated = false;
+			int innerFirst = 0, innerLast = -1;
 
-		int tileIndex = tileIndexFromPixelXY(minPixelX, minPixelY);
-		int xLimit = maxTileX;
-		int xInc = 1;
+			for (int tileIndex = rowBase + minTileX; tileIndex <= last; tileIndex++) {
+				// jump to the next tile that is not already fully covered
+				final int wordIndex = tileIndex >> 6;
+				final long open = ~fullBits[wordIndex] >>> (tileIndex & 63);
 
-		while (true) {
-			long word = tiles[tileIndex];
-
-			// nothing to do if fully occluded
-			if (word != -1L) {
-				word |= computeTileCoverage(tileIndex);
-				tiles[tileIndex] = word;
-			}
-
-			if ((tileIndex & TILE_WIDTH_MASK) == xLimit) {
-				if ((tileIndex & TILE_HEIGHT_MASK) == maxTileY) {
-					return;
-				} else {
-					// move up
-					tileIndex += TILE_WIDTH;
-					// flip x order
-					xLimit = xLimit == maxTileX ? minTileX : maxTileX;
-					xInc = -xInc;
+				if (open == 0) {
+					tileIndex |= 63;
+					continue;
 				}
-			} else {
-				// move left or right
-				tileIndex += xInc;
+
+				tileIndex += Long.numberOfTrailingZeros(open);
+
+				if (tileIndex > last) {
+					break;
+				}
+
+				if (!populated) {
+					populateBand(tileY);
+					populated = true;
+					innerFirst = rowBase + bandInnerFirst;
+					innerLast = rowBase + bandInnerLast;
+				}
+
+				final long word;
+
+				if (tileIndex >= innerFirst && tileIndex <= innerLast) {
+					if (STATS) STAT_D_INNER++;
+					word = -1L;
+				} else {
+					if (STATS) STAT_D_COVER++;
+					word = tiles[tileIndex] | computeTileCoverage(tileIndex);
+				}
+
+				tiles[tileIndex] = word;
+
+				if (word == -1L) {
+					fullBits[wordIndex] |= 1L << (tileIndex & 63);
+				}
 			}
 		}
+
+		if (STATS && !edgesReady) STAT_D_NOOP++;
 	}
 
 	abstract int prepareBounds(int v0, int v1, int v2, int v3);
 
-	private void populateFlatEvents(int position, int y0In) {
+	/**
+	 * Marks the rows beyond a flat edge as empty. Under {@link #dilate} the first such row instead takes the
+	 * edge's span, since the sloped neighbours extrapolated past a flat edge would not cover it.
+	 */
+	private void populateFlatEvents(int position, int slot) {
 		final int[] eventData = this.eventData;
+		final int[] data = this.vertexData;
+		final int y0In = data[slot + 1];
+		final int bandFirst = eventY0;
+		final int bandLast = eventLimit >> 1;
+		final int grow = dilate ? TEST_DILATION_PIXELS : 0;
 
 		if (position == EDGE_TOP) {
-			final int py = ((y0In + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) + 1;
+			final int edgeRow = (y0In + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS;
+			final int py = edgeRow + 1 + grow;
 
-			if (py == MAX_PIXEL_Y) return;
+			if (py > lastPixelY) return;
 
-			final int y1 = (maxPixelY & TILE_AXIS_MASK) + 7;
-			final int start = py < 0 ? 0 : (py << 1);
-			final int limit = y1 << 1;
+			final int start = (py < bandFirst ? bandFirst : py) << 1;
+			final int limit = bandLast << 1;
 
-			assert limit < EVENT_DATA_LENGTH;
+			assert limit < eventData.length;
 
 			for (int y = start; y <= limit; ) {
-				eventData[y++] = PIXEL_WIDTH;
+				eventData[y++] = pixelWidth;
 				eventData[y++] = -1;
 			}
+
+			for (int i = 1; i <= grow; i++) {
+				spanRow(edgeRow + i, slot, bandFirst, bandLast);
+			}
 		} else if (position == EDGE_BOTTOM) {
-			final int py = (y0In >> PRECISION_BITS);
+			final int edgeRow = y0In >> PRECISION_BITS;
+			final int py = edgeRow - grow;
 
-			if (py == 0) return;
+			if (py <= 0) return;
 
-			final int y0 = minPixelY & TILE_AXIS_MASK;
-			final int start = y0 << 1;
-			final int limit = py > MAX_PIXEL_Y ? (MAX_PIXEL_Y << 1) : (py << 1);
+			final int start = bandFirst << 1;
+			final int end = py > bandLast + 1 ? bandLast + 1 : py;
+			final int limit = end > lastPixelY ? (lastPixelY << 1) : (end << 1);
 
-			assert limit < EVENT_DATA_LENGTH;
+			assert limit < eventData.length;
 
 			for (int y = start; y < limit; ) {
-				eventData[y++] = PIXEL_WIDTH;
+				eventData[y++] = pixelWidth;
 				eventData[y++] = -1;
+			}
+
+			for (int i = 1; i <= grow; i++) {
+				spanRow(edgeRow - i, slot, bandFirst, bandLast);
 			}
 		} else {
 			assert position == EDGE_POINT;
 		}
+	}
+
+	/** Gives one row the horizontal extent of a flat edge, if the row lies in the current band. */
+	private void spanRow(int row, int slot, int bandFirst, int bandLast) {
+		if (row < bandFirst || row > bandLast || row < 0 || row > lastPixelY) {
+			return;
+		}
+
+		final int[] data = this.vertexData;
+		final int xa = data[slot];
+		final int xb = data[slot + 2];
+		final int[] eventData = this.eventData;
+		eventData[row << 1] = ((xa < xb ? xa : xb) + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS;
+		eventData[(row << 1) + 1] = ((xa < xb ? xb : xa) + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS;
 	}
 
 	/**
@@ -810,32 +1037,18 @@ public abstract class AbstractRasterizer {
 	}
 
 	private void populateLeftEvents(int a) {
-		final int[] vertexData = this.vertexData;
-		final int ax0 = vertexData[a];
-		final int ay0 = vertexData[a + 1];
-		final int ax1 = vertexData[a + 2];
-		final int ay1 = vertexData[a + 3];
-
+		final long[] edgeX0 = this.edgeX0;
+		final long[] edgeStep = this.edgeStep;
 		final int[] eventData = this.eventData;
 		final int y0 = eventY0;
 		final int limit = eventLimit;
-		final long dx = ax1 - ax0;
+		final int ea = (a - IDX_AX0) >> 2;
+		final long aStep = edgeStep[ea];
+		long ax = edgeX0[ea] + aStep * y0;
 
-		if (dx == 0) {
-			final int x = ((ax0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS);
-
-			for (int y = (y0 << 1); y <= limit; y += 2) {
-				eventData[y] = x;
-			}
-		} else {
-			final long n = (dx << 16) / (ay1 - ay0);
-			final long nStep = n << PRECISION_BITS;
-			long x = ((long) ax0 << 16) - n * ay0 + nStep * y0 + 0x100000L;
-
-			for (int y = (y0 << 1); y <= limit; y += 2) {
-				eventData[y] = (int) (x >> 20);
-				x += nStep;
-			}
+		for (int y = (y0 << 1); y <= limit; y += 2) {
+			eventData[y] = (int) (ax >> 20);
+			ax += aStep;
 		}
 	}
 
@@ -847,147 +1060,66 @@ public abstract class AbstractRasterizer {
 
 		// difference from left: is high index in pairs
 		for (int y = (y0 << 1) + 1; y <= limit; y += 2) {
-			eventData[y] = PIXEL_WIDTH;
+			eventData[y] = pixelWidth;
 		}
 	}
 
 	private void populateRightEvents(int a) {
-		final int[] vertexData = this.vertexData;
-
-		final int ax0 = vertexData[a];
-		final int ay0 = vertexData[a + 1];
-		final int ax1 = vertexData[a + 2];
-		final int ay1 = vertexData[a + 3];
-
+		final long[] edgeX0 = this.edgeX0;
+		final long[] edgeStep = this.edgeStep;
 		final int[] eventData = this.eventData;
 		final int y0 = eventY0;
-		// difference from left: is high index in pairs
+		// right events are the high index in each pair
 		final int limit = eventLimit + 1;
-		final int dx = ax1 - ax0;
+		final int ea = (a - IDX_AX0) >> 2;
+		final long aStep = edgeStep[ea];
+		long ax = edgeX0[ea] + aStep * y0;
 
-		if (dx == 0) {
-			final int x = (ax0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS;
-
-			// difference from left: is high index in pairs
-			for (int y = (y0 << 1) + 1; y <= limit; y += 2) {
-				eventData[y] = x;
-			}
-		} else {
-			final long n = (((long) dx) << 16) / (ay1 - ay0);
-			final long nStep = n << PRECISION_BITS;
-			// difference from left: rounding looses tie
-			long x = ((long) ax0 << 16) - n * ay0 + nStep * y0 + 0x7FFFFL;
-
-			// difference from left: is high index in pairs
-			for (int y = (y0 << 1) + 1; y <= limit; y += 2) {
-				eventData[y] = (int) (x >> 20);
-				x += nStep;
-			}
+		for (int y = (y0 << 1) + 1; y <= limit; y += 2) {
+			eventData[y] = (int) (ax >> 20);
+			ax += aStep;
 		}
 	}
 
 	private void populateLeftEvents2(int a, int b) {
-		final int[] vertexData = this.vertexData;
-
-		final int ax0 = vertexData[a];
-		final int ay0 = vertexData[a + 1];
-		final int ax1 = vertexData[a + 2];
-		final int ay1 = vertexData[a + 3];
-
-		final int bx0 = vertexData[b];
-		final int by0 = vertexData[b + 1];
-		final int bx1 = vertexData[b + 2];
-		final int by1 = vertexData[b + 3];
-
+		final long[] edgeX0 = this.edgeX0;
+		final long[] edgeStep = this.edgeStep;
 		final int[] eventData = this.eventData;
 		final int y0 = eventY0;
 		final int limit = eventLimit;
-
-		final long aStep, bStep;
-		long ax, bx;
-
-		if (ax0 == ax1) {
-			ax = ((ax0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			aStep = 0;
-		} else {
-			final long an = (((long) (ax1 - ax0)) << 16) / (ay1 - ay0);
-			aStep = an << PRECISION_BITS;
-			ax = ((long) ax0 << 16) - an * ay0 + aStep * y0 + 0x100000L;
-		}
-
-		if (bx0 == bx1) {
-			bx = ((bx0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			bStep = 0;
-		} else {
-			final long bn = (((long) (bx1 - bx0)) << 16) / (by1 - by0);
-			bStep = bn << PRECISION_BITS;
-			bx = ((long) bx0 << 16) - bn * by0 + bStep * y0 + 0x100000L;
-		}
+		final int ea = (a - IDX_AX0) >> 2;
+		final int eb = (b - IDX_AX0) >> 2;
+		final long aStep = edgeStep[ea];
+		long ax = edgeX0[ea] + aStep * y0;
+		final long bStep = edgeStep[eb];
+		long bx = edgeX0[eb] + bStep * y0;
 
 		for (int y = (y0 << 1); y <= limit; y += 2) {
 			eventData[y] = (int) ((ax > bx ? ax : bx) >> 20);
-
 			ax += aStep;
 			bx += bStep;
 		}
 	}
 
 	private void populateLeftEvents3(int a, int b, int c) {
-		final int[] vertexData = this.vertexData;
-
-		final int ax0 = vertexData[a];
-		final int ay0 = vertexData[a + 1];
-		final int ax1 = vertexData[a + 2];
-		final int ay1 = vertexData[a + 3];
-
-		final int bx0 = vertexData[b];
-		final int by0 = vertexData[b + 1];
-		final int bx1 = vertexData[b + 2];
-		final int by1 = vertexData[b + 3];
-
-		final int cx0 = vertexData[c];
-		final int cy0 = vertexData[c + 1];
-		final int cx1 = vertexData[c + 2];
-		final int cy1 = vertexData[c + 3];
-
+		final long[] edgeX0 = this.edgeX0;
+		final long[] edgeStep = this.edgeStep;
 		final int[] eventData = this.eventData;
 		final int y0 = eventY0;
 		final int limit = eventLimit;
-
-		final long aStep, bStep, cStep;
-		long ax, bx, cx;
-
-		if (ax0 == ax1) {
-			ax = ((ax0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			aStep = 0;
-		} else {
-			final long an = (((long) (ax1 - ax0)) << 16) / (ay1 - ay0);
-			aStep = an << PRECISION_BITS;
-			ax = ((long) ax0 << 16) - an * ay0 + aStep * y0 + 0x100000L;
-		}
-
-		if (bx0 == bx1) {
-			bx = ((bx0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			bStep = 0;
-		} else {
-			final long bn = (((long) (bx1 - bx0)) << 16) / (by1 - by0);
-			bStep = bn << PRECISION_BITS;
-			bx = ((long) bx0 << 16) - bn * by0 + bStep * y0 + 0x100000L;
-		}
-
-		if (cx0 == cx1) {
-			cx = ((cx0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			cStep = 0;
-		} else {
-			final long cn = (((long) (cx1 - cx0)) << 16) / (cy1 - cy0);
-			cStep = cn << PRECISION_BITS;
-			cx = ((long) cx0 << 16) - cn * cy0 + cStep * y0 + 0x100000L;
-		}
+		final int ea = (a - IDX_AX0) >> 2;
+		final int eb = (b - IDX_AX0) >> 2;
+		final int ec = (c - IDX_AX0) >> 2;
+		final long aStep = edgeStep[ea];
+		long ax = edgeX0[ea] + aStep * y0;
+		final long bStep = edgeStep[eb];
+		long bx = edgeX0[eb] + bStep * y0;
+		final long cStep = edgeStep[ec];
+		long cx = edgeX0[ec] + cStep * y0;
 
 		for (int y = (y0 << 1); y <= limit; y += 2) {
 			final long i = ax > bx ? ax : bx;
 			eventData[y] = (int) ((cx > i ? cx : i) >> 20);
-
 			ax += aStep;
 			bx += bStep;
 			cx += cStep;
@@ -995,76 +1127,28 @@ public abstract class AbstractRasterizer {
 	}
 
 	private void populateLeftEvents4(int a, int b, int c, int d) {
-		final int[] vertexData = this.vertexData;
-
-		final int ax0 = vertexData[a];
-		final int ay0 = vertexData[a + 1];
-		final int ax1 = vertexData[a + 2];
-		final int ay1 = vertexData[a + 3];
-
-		final int bx0 = vertexData[b];
-		final int by0 = vertexData[b + 1];
-		final int bx1 = vertexData[b + 2];
-		final int by1 = vertexData[b + 3];
-
-		final int cx0 = vertexData[c];
-		final int cy0 = vertexData[c + 1];
-		final int cx1 = vertexData[c + 2];
-		final int cy1 = vertexData[c + 3];
-
-		final int dx0 = vertexData[d];
-		final int dy0 = vertexData[d + 1];
-		final int dx1 = vertexData[d + 2];
-		final int dy1 = vertexData[d + 3];
-
+		final long[] edgeX0 = this.edgeX0;
+		final long[] edgeStep = this.edgeStep;
 		final int[] eventData = this.eventData;
 		final int y0 = eventY0;
 		final int limit = eventLimit;
-
-		final long aStep, bStep, cStep, dStep;
-		long ax, bx, cx, dx;
-
-		if (ax0 == ax1) {
-			ax = ((ax0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			aStep = 0;
-		} else {
-			final long an = (((long) (ax1 - ax0)) << 16) / (ay1 - ay0);
-			aStep = an << PRECISION_BITS;
-			ax = ((long) ax0 << 16) - an * ay0 + aStep * y0 + 0x100000L;
-		}
-
-		if (bx0 == bx1) {
-			bx = ((bx0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			bStep = 0;
-		} else {
-			final long bn = (((long) (bx1 - bx0)) << 16) / (by1 - by0);
-			bStep = bn << PRECISION_BITS;
-			bx = ((long) bx0 << 16) - bn * by0 + bStep * y0 + 0x100000L;
-		}
-
-		if (cx0 == cx1) {
-			cx = ((cx0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			cStep = 0;
-		} else {
-			final long cn = (((long) (cx1 - cx0)) << 16) / (cy1 - cy0);
-			cStep = cn << PRECISION_BITS;
-			cx = ((long) cx0 << 16) - cn * cy0 + cStep * y0 + 0x100000L;
-		}
-
-		if (dx0 == dx1) {
-			dx = ((dx0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			dStep = 0;
-		} else {
-			final long dn = (((long) (dx1 - dx0)) << 16) / (dy1 - dy0);
-			dStep = dn << PRECISION_BITS;
-			dx = ((long) dx0 << 16) - dn * dy0 + dStep * y0 + 0x100000L;
-		}
+		final int ea = (a - IDX_AX0) >> 2;
+		final int eb = (b - IDX_AX0) >> 2;
+		final int ec = (c - IDX_AX0) >> 2;
+		final int ed = (d - IDX_AX0) >> 2;
+		final long aStep = edgeStep[ea];
+		long ax = edgeX0[ea] + aStep * y0;
+		final long bStep = edgeStep[eb];
+		long bx = edgeX0[eb] + bStep * y0;
+		final long cStep = edgeStep[ec];
+		long cx = edgeX0[ec] + cStep * y0;
+		final long dStep = edgeStep[ed];
+		long dx = edgeX0[ed] + dStep * y0;
 
 		for (int y = (y0 << 1); y <= limit; y += 2) {
 			final long i = ax > bx ? ax : bx;
 			final long j = cx > dx ? cx : dx;
 			eventData[y] = (int) ((i > j ? i : j) >> 20);
-
 			ax += aStep;
 			bx += bStep;
 			cx += cStep;
@@ -1073,118 +1157,46 @@ public abstract class AbstractRasterizer {
 	}
 
 	private void populateRightEvents2(int a, int b) {
-		final int[] vertexData = this.vertexData;
-
-		final int ax0 = vertexData[a];
-		final int ay0 = vertexData[a + 1];
-		final int ax1 = vertexData[a + 2];
-		final int ay1 = vertexData[a + 3];
-
-		final int bx0 = vertexData[b];
-		final int by0 = vertexData[b + 1];
-		final int bx1 = vertexData[b + 2];
-		final int by1 = vertexData[b + 3];
-
+		final long[] edgeX0 = this.edgeX0;
+		final long[] edgeStep = this.edgeStep;
 		final int[] eventData = this.eventData;
 		final int y0 = eventY0;
-		// difference from left: is high index in pairs
+		// right events are the high index in each pair
 		final int limit = eventLimit + 1;
+		final int ea = (a - IDX_AX0) >> 2;
+		final int eb = (b - IDX_AX0) >> 2;
+		final long aStep = edgeStep[ea];
+		long ax = edgeX0[ea] + aStep * y0;
+		final long bStep = edgeStep[eb];
+		long bx = edgeX0[eb] + bStep * y0;
 
-		final long aStep, bStep;
-		long ax, bx;
-
-		if (ax0 == ax1) {
-			ax = ((ax0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			aStep = 0;
-		} else {
-			final long an = (((long) (ax1 - ax0)) << 16) / (ay1 - ay0);
-			aStep = an << PRECISION_BITS;
-			// difference from left: rounding looses tie
-			ax = ((long) ax0 << 16) - an * ay0 + aStep * y0 + 0x7FFFFL;
-		}
-
-		if (bx0 == bx1) {
-			bx = ((bx0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			bStep = 0;
-		} else {
-			final long bn = (((long) (bx1 - bx0)) << 16) / (by1 - by0);
-			bStep = bn << PRECISION_BITS;
-			// difference from left: rounding looses tie
-			bx = ((long) bx0 << 16) - bn * by0 + bStep * y0 + 0x7FFFFL;
-		}
-
-		// difference from left: is high index in pairs
 		for (int y = (y0 << 1) + 1; y <= limit; y += 2) {
-			// difference from left: lower value wins
 			eventData[y] = (int) ((ax < bx ? ax : bx) >> 20);
-
 			ax += aStep;
 			bx += bStep;
 		}
 	}
 
 	private void populateRightEvents3(int a, int b, int c) {
-		final int[] vertexData = this.vertexData;
-
-		final int ax0 = vertexData[a];
-		final int ay0 = vertexData[a + 1];
-		final int ax1 = vertexData[a + 2];
-		final int ay1 = vertexData[a + 3];
-
-		final int bx0 = vertexData[b];
-		final int by0 = vertexData[b + 1];
-		final int bx1 = vertexData[b + 2];
-		final int by1 = vertexData[b + 3];
-
-		final int cx0 = vertexData[c];
-		final int cy0 = vertexData[c + 1];
-		final int cx1 = vertexData[c + 2];
-		final int cy1 = vertexData[c + 3];
-
+		final long[] edgeX0 = this.edgeX0;
+		final long[] edgeStep = this.edgeStep;
 		final int[] eventData = this.eventData;
 		final int y0 = eventY0;
-		// difference from left: is high index in pairs
+		// right events are the high index in each pair
 		final int limit = eventLimit + 1;
+		final int ea = (a - IDX_AX0) >> 2;
+		final int eb = (b - IDX_AX0) >> 2;
+		final int ec = (c - IDX_AX0) >> 2;
+		final long aStep = edgeStep[ea];
+		long ax = edgeX0[ea] + aStep * y0;
+		final long bStep = edgeStep[eb];
+		long bx = edgeX0[eb] + bStep * y0;
+		final long cStep = edgeStep[ec];
+		long cx = edgeX0[ec] + cStep * y0;
 
-		final long aStep, bStep, cStep;
-		long ax, bx, cx;
-
-		if (ax0 == ax1) {
-			ax = ((ax0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			aStep = 0;
-		} else {
-			final long an = (((long) (ax1 - ax0)) << 16) / (ay1 - ay0);
-			aStep = an << PRECISION_BITS;
-			// difference from left: rounding looses tie
-			ax = ((long) ax0 << 16) - an * ay0 + aStep * y0 + 0x7FFFFL;
-		}
-
-		if (bx0 == bx1) {
-			bx = ((bx0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			bStep = 0;
-		} else {
-			final long bn = (((long) (bx1 - bx0)) << 16) / (by1 - by0);
-			bStep = bn << PRECISION_BITS;
-			// difference from left: rounding looses tie
-			bx = ((long) bx0 << 16) - bn * by0 + bStep * y0 + 0x7FFFFL;
-		}
-
-		if (cx0 == cx1) {
-			cx = ((cx0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			cStep = 0;
-		} else {
-			final long cn = (((long) (cx1 - cx0)) << 16) / (cy1 - cy0);
-			cStep = cn << PRECISION_BITS;
-			// difference from left: rounding looses tie
-			cx = ((long) cx0 << 16) - cn * cy0 + cStep * y0 + 0x7FFFFL;
-		}
-
-		// difference from left: is high index in pairs
 		for (int y = (y0 << 1) + 1; y <= limit; y += 2) {
-			// difference from left: lower value wins
 			final long i = ax < bx ? ax : bx;
 			eventData[y] = (int) ((cx < i ? cx : i) >> 20);
-
 			ax += aStep;
 			bx += bStep;
 			cx += cStep;
@@ -1192,83 +1204,29 @@ public abstract class AbstractRasterizer {
 	}
 
 	private void populateRightEvents4(int a, int b, int c, int d) {
-		final int[] vertexData = this.vertexData;
-
-		final int ax0 = vertexData[a];
-		final int ay0 = vertexData[a + 1];
-		final int ax1 = vertexData[a + 2];
-		final int ay1 = vertexData[a + 3];
-
-		final int bx0 = vertexData[b];
-		final int by0 = vertexData[b + 1];
-		final int bx1 = vertexData[b + 2];
-		final int by1 = vertexData[b + 3];
-
-		final int cx0 = vertexData[c];
-		final int cy0 = vertexData[c + 1];
-		final int cx1 = vertexData[c + 2];
-		final int cy1 = vertexData[c + 3];
-
-		final int dx0 = vertexData[d];
-		final int dy0 = vertexData[d + 1];
-		final int dx1 = vertexData[d + 2];
-		final int dy1 = vertexData[d + 3];
-
+		final long[] edgeX0 = this.edgeX0;
+		final long[] edgeStep = this.edgeStep;
 		final int[] eventData = this.eventData;
 		final int y0 = eventY0;
-		// difference from left: is high index in pairs
+		// right events are the high index in each pair
 		final int limit = eventLimit + 1;
+		final int ea = (a - IDX_AX0) >> 2;
+		final int eb = (b - IDX_AX0) >> 2;
+		final int ec = (c - IDX_AX0) >> 2;
+		final int ed = (d - IDX_AX0) >> 2;
+		final long aStep = edgeStep[ea];
+		long ax = edgeX0[ea] + aStep * y0;
+		final long bStep = edgeStep[eb];
+		long bx = edgeX0[eb] + bStep * y0;
+		final long cStep = edgeStep[ec];
+		long cx = edgeX0[ec] + cStep * y0;
+		final long dStep = edgeStep[ed];
+		long dx = edgeX0[ed] + dStep * y0;
 
-		final long aStep, bStep, cStep, dStep;
-		long ax, bx, cx, dx;
-
-		if (ax0 == ax1) {
-			ax = ((ax0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			aStep = 0;
-		} else {
-			final long an = (((long) (ax1 - ax0)) << 16) / (ay1 - ay0);
-			aStep = an << PRECISION_BITS;
-			// difference from left: rounding looses tie
-			ax = ((long) ax0 << 16) - an * ay0 + aStep * y0 + 0x7FFFFL;
-		}
-
-		if (bx0 == bx1) {
-			bx = ((bx0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			bStep = 0;
-		} else {
-			final long bn = (((long) (bx1 - bx0)) << 16) / (by1 - by0);
-			bStep = bn << PRECISION_BITS;
-			// difference from left: rounding looses tie
-			bx = ((long) bx0 << 16) - bn * by0 + bStep * y0 + 0x7FFFFL;
-		}
-
-		if (cx0 == cx1) {
-			cx = ((cx0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			cStep = 0;
-		} else {
-			final long cn = (((long) (cx1 - cx0)) << 16) / (cy1 - cy0);
-			cStep = cn << PRECISION_BITS;
-			// difference from left: rounding looses tie
-			cx = ((long) cx0 << 16) - cn * cy0 + cStep * y0 + 0x7FFFFL;
-		}
-
-		if (dx0 == dx1) {
-			dx = ((dx0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
-			dStep = 0;
-		} else {
-			final long dn = (((long) (dx1 - dx0)) << 16) / (dy1 - dy0);
-			dStep = dn << PRECISION_BITS;
-			// difference from left: rounding looses tie
-			dx = ((long) dx0 << 16) - dn * dy0 + dStep * y0 + 0x7FFFFL;
-		}
-
-		// difference from left: is high index in pairs
 		for (int y = (y0 << 1) + 1; y <= limit; y += 2) {
-			// difference from left: lower value wins
 			final long i = ax < bx ? ax : bx;
 			final long j = cx < dx ? cx : dx;
 			eventData[y] = (int) ((i < j ? i : j) >> 20);
-
 			ax += aStep;
 			bx += bStep;
 			cx += cStep;
@@ -1277,6 +1235,74 @@ public abstract class AbstractRasterizer {
 	}
 
 	abstract void setupVertex(int baseIndex, int x, int y, int z);
+
+	/**
+	 * True if the pixel under the given region-relative point is known to be clear. False when the point is
+	 * covered, off screen, or too close to the camera to project, so callers must fall back to a full test.
+	 */
+	abstract boolean isPointClear(float x, float y, float z);
+
+	/**
+	 * Projects the listed corners of a region-relative box. Corner slots are laid out as V<x><y><z>, so the
+	 * slot index selects which extent each axis takes. Returns false if any listed corner needs near clipping.
+	 */
+	abstract boolean setupBoxVertices(int[] corners, int x0, int y0, int z0, int x1, int y1, int z1);
+
+	/** Scratch clip-space coordinates of a box's eight corners, indexed by corner in slot order. */
+	protected final float[] cornerX = new float[8], cornerY = new float[8], cornerZ = new float[8], cornerW = new float[8];
+
+	/** Fills the corner scratch arrays from one transformed corner and the three axis deltas. */
+	final void transformBoxCorners(int x0, int y0, int z0, int x1, int y1, int z1) {
+		final float fx = x0 + offsetX;
+		final float fy = y0 + offsetY;
+		final float fz = z0 + offsetZ;
+		final float ex = x1 - x0;
+		final float ey = y1 - y0;
+		final float ez = z1 - z0;
+
+		final float[] cx = cornerX, cy = cornerY, cz = cornerZ, cw = cornerW;
+
+		// V000
+		final float bx = m00 * fx + m01 * fy + m02 * fz + m03;
+		final float by = m10 * fx + m11 * fy + m12 * fz + m13;
+		final float bz = m20 * fx + m21 * fy + m22 * fz + m23;
+		final float bw = m30 * fx + m31 * fy + m32 * fz + m33;
+
+		final float dxx = m00 * ex, dxy = m10 * ex, dxz = m20 * ex, dxw = m30 * ex;
+		final float dyx = m01 * ey, dyy = m11 * ey, dyz = m21 * ey, dyw = m31 * ey;
+		final float dzx = m02 * ez, dzy = m12 * ez, dzz = m22 * ez, dzw = m32 * ez;
+
+		cx[0] = bx; cy[0] = by; cz[0] = bz; cw[0] = bw;
+		cx[1] = bx + dzx; cy[1] = by + dzy; cz[1] = bz + dzz; cw[1] = bw + dzw;
+		cx[2] = bx + dyx; cy[2] = by + dyy; cz[2] = bz + dyz; cw[2] = bw + dyw;
+		cx[3] = cx[2] + dzx; cy[3] = cy[2] + dzy; cz[3] = cz[2] + dzz; cw[3] = cw[2] + dzw;
+		cx[4] = bx + dxx; cy[4] = by + dxy; cz[4] = bz + dxz; cw[4] = bw + dxw;
+		cx[5] = cx[4] + dzx; cy[5] = cy[4] + dzy; cz[5] = cz[4] + dzz; cw[5] = cw[4] + dzw;
+		cx[6] = cx[4] + dyx; cy[6] = cy[4] + dyy; cz[6] = cz[4] + dyz; cw[6] = cw[4] + dyw;
+		cx[7] = cx[6] + dzx; cy[7] = cy[6] + dzy; cz[7] = cz[6] + dzz; cw[7] = cw[6] + dzw;
+	}
+
+	/** Shared tail of {@link #isPointClear}: normalized device position to pixel to tile bit. */
+	final boolean isProjectedPointClear(float tx, float ty, float iw) {
+		final float sx = tx * iw;
+		final float sy = ty * iw;
+
+		// NaN fails these too; the integer checks below catch the float rounding of (s + 1) up to exactly 2
+		if (!(sx >= -1f && sx < 1f && sy >= -1f && sy < 1f)) {
+			return false;
+		}
+
+		final int px = (int) ((sx + 1f) * halfPixelWidth);
+		final int py = (int) ((sy + 1f) * halfPixelHeight);
+
+		if (px >= pixelWidth || py >= pixelHeight) {
+			return false;
+		}
+
+		final int tileIndex = (px >> TILE_AXIS_SHIFT) | ((py >> TILE_AXIS_SHIFT) << tileWidthBits);
+
+		return (tiles[tileIndex] & (1L << (((py & TILE_PIXEL_INDEX_MASK) << TILE_AXIS_SHIFT) | (px & TILE_PIXEL_INDEX_MASK)))) == 0;
+	}
 
 	int needsNearClip(final int baseIndex) {
 		final int[] data = vertexData;
@@ -1295,11 +1321,11 @@ public abstract class AbstractRasterizer {
 
 	long computeTileCoverage(int tileIndex) {
 		final int[] data = eventData;
-		final int tileFirstX = (tileIndex & TILE_WIDTH_MASK) << TILE_AXIS_SHIFT;
+		final int tileFirstX = (tileIndex & tileWidthMask) << TILE_AXIS_SHIFT;
 		final int tileLastX = tileFirstX + 7;
 
 		// +1 to left shift because events are in pairs
-		final int baseEventIndex = (tileIndex >> TILE_WIDTH_BITS) << (TILE_AXIS_SHIFT + 1);
+		final int baseEventIndex = (tileIndex >> tileWidthBits) << (TILE_AXIS_SHIFT + 1);
 		long mask = 0;
 		// shift left or right, > 7 means no coverage
 		int l, r;
@@ -1355,15 +1381,15 @@ public abstract class AbstractRasterizer {
 	}
 
 	public boolean isPixelClear(int x, int y) {
-		return (tiles[Indexer.tileIndexFromPixelXY(x, y)] & (1L << (Indexer.pixelIndex(x, y)))) == 0;
+		return (tiles[tileIndexFromPixelXY(x, y)] & (1L << (Indexer.pixelIndex(x, y)))) == 0;
 	}
 
 	public boolean isPixelSet(int x, int y) {
-		return (tiles[Indexer.tileIndexFromPixelXY(x, y)] & (1L << (Indexer.pixelIndex(x, y)))) != 0;
+		return (tiles[tileIndexFromPixelXY(x, y)] & (1L << (Indexer.pixelIndex(x, y)))) != 0;
 	}
 
 	void drawPixel(int x, int y) {
-		tiles[Indexer.tileIndexFromPixelXY(x, y)] |= (1L << (Indexer.pixelIndex(x, y)));
+		tiles[tileIndexFromPixelXY(x, y)] |= (1L << (Indexer.pixelIndex(x, y)));
 	}
 
 	@FunctionalInterface
@@ -1451,11 +1477,11 @@ public abstract class AbstractRasterizer {
 			maxY = dy0;
 		}
 
-		if (maxY <= 0 || minY >= PRECISE_HEIGHT) {
+		if (maxY <= 0 || minY >= preciseHeight) {
 			return BOUNDS_OUTSIDE_OR_TOO_SMALL;
 		}
 
-		if (maxX <= 0 || minX >= PRECISE_WIDTH) {
+		if (maxX <= 0 || minX >= preciseWidth) {
 			return BOUNDS_OUTSIDE_OR_TOO_SMALL;
 		}
 
@@ -1463,11 +1489,11 @@ public abstract class AbstractRasterizer {
 			minX = 0;
 		}
 
-		if (maxX >= PRECISE_WIDTH_CLAMP) {
-			maxX = PRECISE_WIDTH_CLAMP;
+		if (maxX >= preciseWidthClamp) {
+			maxX = preciseWidthClamp;
 
-			if (minX > PRECISE_WIDTH_CLAMP) {
-				minX = PRECISE_WIDTH_CLAMP;
+			if (minX > preciseWidthClamp) {
+				minX = preciseWidthClamp;
 			}
 		}
 
@@ -1475,11 +1501,11 @@ public abstract class AbstractRasterizer {
 			minY = 0;
 		}
 
-		if (maxY >= PRECISE_HEIGHT_CLAMP) {
-			maxY = PRECISE_HEIGHT_CLAMP;
+		if (maxY >= preciseHeightClamp) {
+			maxY = preciseHeightClamp;
 
-			if (minY > PRECISE_HEIGHT_CLAMP) {
-				minY = PRECISE_HEIGHT_CLAMP;
+			if (minY > preciseHeightClamp) {
+				minY = preciseHeightClamp;
 			}
 		}
 
@@ -1528,8 +1554,276 @@ public abstract class AbstractRasterizer {
 	}
 
 	void prepareEvents(int eventKey) {
-		eventY0 = minPixelY & TILE_AXIS_MASK;
-		eventLimit = (((maxPixelY & TILE_AXIS_MASK) + 7) << 1);
-		EVENT_FILLERS[eventKey].apply();
+		this.eventKey = eventKey;
+		this.edgesReady = false;
+		this.genericEvents = false;
+	}
+
+	/** Prepares an unclipped convex polygon of 3..6 projected vertices with consistent winding. */
+	final int preparePolygonNoClip(int[] vertices, int count) {
+		final int[] data = vertexData;
+
+		int minX = data[vertices[0] + PV_PX];
+		int maxX = minX;
+		int minY = data[vertices[0] + PV_PY];
+		int maxY = minY;
+
+		for (int i = 1; i < count; i++) {
+			final int x = data[vertices[i] + PV_PX];
+			final int y = data[vertices[i] + PV_PY];
+			if (x < minX) minX = x; else if (x > maxX) maxX = x;
+			if (y < minY) minY = y; else if (y > maxY) maxY = y;
+		}
+
+		if (maxY <= 0 || minY >= preciseHeight || maxX <= 0 || minX >= preciseWidth) {
+			return BOUNDS_OUTSIDE_OR_TOO_SMALL;
+		}
+
+		if (minX < 0) minX = 0;
+
+		if (maxX >= preciseWidthClamp) {
+			maxX = preciseWidthClamp;
+			if (minX > preciseWidthClamp) minX = preciseWidthClamp;
+		}
+
+		if (minY < 0) minY = 0;
+
+		if (maxY >= preciseHeightClamp) {
+			maxY = preciseHeightClamp;
+			if (minY > preciseHeightClamp) minY = preciseHeightClamp;
+		}
+
+		minPixelX = (minX + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS;
+		minPixelY = (minY + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS;
+		maxPixelX = (maxX + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS;
+		maxPixelY = (maxY + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS;
+
+		int leftCount = 0, rightCount = 0, flatCount = 0;
+		int x0 = data[vertices[0] + PV_PX];
+		int y0 = data[vertices[0] + PV_PY];
+
+		for (int e = 0; e < count; e++) {
+			final int next = vertices[e + 1 == count ? 0 : e + 1];
+			final int x1 = data[next + PV_PX];
+			final int y1 = data[next + PV_PY];
+			final int slot = EDGE_SLOTS[e];
+			data[slot] = x0;
+			data[slot + 1] = y0;
+			data[slot + 2] = x1;
+			data[slot + 3] = y1;
+
+			final int position = edgePosition(x0, y0, x1, y1);
+
+			if ((position & A_ZERO) != 0) {
+				flatPositions[flatCount] = position;
+				flatSlots[flatCount++] = slot;
+			} else if ((position & A_POSITIVE) != 0) {
+				leftEdges[leftCount++] = e;
+			} else {
+				rightEdges[rightCount++] = e;
+			}
+
+			x0 = x1;
+			y0 = y1;
+		}
+
+		this.leftCount = leftCount;
+		this.rightCount = rightCount;
+		this.flatCount = flatCount;
+		this.genericEvents = true;
+		this.edgesReady = false;
+		return BOUNDS_IN;
+	}
+
+	final void drawPolygon(int[] vertices, int count) {
+		if (STATS) STAT_DRAW_CALLS++;
+		dilate = false;
+
+		if (preparePolygonNoClip(vertices, count) == BOUNDS_OUTSIDE_OR_TOO_SMALL) {
+			return;
+		}
+
+		if (STATS) STAT_DRAW_QUADS++;
+
+		// Don't draw single points
+		if (minPixelX == maxPixelX && minPixelY == maxPixelY) {
+			return;
+		}
+
+		drawQuad();
+	}
+
+	final boolean isPolygonPartiallyClear(int[] vertices, int count) {
+		if (STATS) STAT_TEST_CALLS++;
+		dilate = true;
+
+		if (preparePolygonNoClip(vertices, count) == BOUNDS_OUTSIDE_OR_TOO_SMALL) {
+			return false;
+		}
+
+		if (STATS) STAT_TEST_QUADS++;
+
+		dilateBounds();
+		return isQuadPartiallyClear();
+	}
+
+	/** Slope and intercept of each non-flat edge of the current quad, in 20-bit fixed point, so bands only step them. */
+	private void prepareEdges() {
+		final int eventKey = this.eventKey;
+		final int[] data = vertexData;
+		final long[] edgeX0 = this.edgeX0;
+		final long[] edgeStep = this.edgeStep;
+
+		for (int e = 0; e < 4; e++) {
+			final int role = (eventKey >> (e << 1)) & EVENT_POSITION_MASK;
+
+			if (role == EVENT_0_FLAT) {
+				continue;
+			}
+
+			final int i = IDX_AX0 + (e << 2);
+			final int x0 = data[i];
+			final int y0 = data[i + 1];
+			final int dx = data[i + 2] - x0;
+
+			if (dx == 0) {
+				edgeStep[e] = 0;
+				edgeX0[e] = (long) ((x0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
+			} else {
+				// exact for these magnitudes and far cheaper than a 64-bit integer divide
+				final long n = (long) ((double) (((long) dx) << 16) / (data[i + 3] - y0));
+				edgeStep[e] = n << PRECISION_BITS;
+				// left edges round up; right edges lose the tie
+				edgeX0[e] = ((long) x0 << 16) - n * y0 + (role == EVENT_0_LEFT ? 0x100000L : 0x7FFFFL);
+			}
+		}
+	}
+
+	private void prepareEdgesGeneric() {
+		// a convex hexagon has at most three edges per side; unused slots never win the max/min
+		for (int i = 0; i < 3; i++) {
+			if (i < leftCount) {
+				prepareEdge(leftEdges[i], 0x100000L, leftX0, leftStep, i);
+			} else {
+				leftX0[i] = Long.MIN_VALUE;
+				leftStep[i] = 0;
+			}
+
+			if (i < rightCount) {
+				prepareEdge(rightEdges[i], 0x7FFFFL, rightX0, rightStep, i);
+			} else {
+				rightX0[i] = Long.MAX_VALUE;
+				rightStep[i] = 0;
+			}
+		}
+	}
+
+	private void prepareEdge(int e, long rounding, long[] x0Out, long[] stepOut, int slotOut) {
+		final int[] data = vertexData;
+		final int i = EDGE_SLOTS[e];
+		final int x0 = data[i];
+		final int y0 = data[i + 1];
+		final int dx = data[i + 2] - x0;
+
+		if (dx == 0) {
+			stepOut[slotOut] = 0;
+			x0Out[slotOut] = (long) ((x0 + SCANT_PRECISE_PIXEL_CENTER) >> PRECISION_BITS) << 20;
+		} else {
+			final long n = (long) ((double) (((long) dx) << 16) / (data[i + 3] - y0));
+			stepOut[slotOut] = n << PRECISION_BITS;
+			x0Out[slotOut] = ((long) x0 << 16) - n * y0 + rounding;
+		}
+	}
+
+	/** Band filler for polygons set up by {@link #preparePolygonNoClip}. */
+	private void populateBandGeneric(int y0) {
+		final int[] eventData = this.eventData;
+		final long[] leftX0 = this.leftX0;
+		final long[] leftStep = this.leftStep;
+		final long[] rightX0 = this.rightX0;
+		final long[] rightStep = this.rightStep;
+
+		final long la = leftStep[0], lb = leftStep[1], lc = leftStep[2];
+		final long ra = rightStep[0], rb = rightStep[1], rc = rightStep[2];
+		long lax = leftX0[0] + la * y0, lbx = leftX0[1] + lb * y0, lcx = leftX0[2] + lc * y0;
+		long rax = rightX0[0] + ra * y0, rbx = rightX0[1] + rb * y0, rcx = rightX0[2] + rc * y0;
+		final boolean noLeft = leftCount == 0;
+		final boolean noRight = rightCount == 0;
+
+		for (int y = y0 << 1, limit = (y0 + 7) << 1; y <= limit; y += 2) {
+			final long l = lax > lbx ? lax : lbx;
+			final long left = lcx > l ? lcx : l;
+			final long r = rax < rbx ? rax : rbx;
+			final long right = rcx < r ? rcx : r;
+
+			eventData[y] = noLeft ? 0 : (int) (left >> 20);
+			eventData[y + 1] = noRight ? pixelWidth : (int) (right >> 20);
+
+			lax += la;
+			lbx += lb;
+			lcx += lc;
+			rax += ra;
+			rbx += rb;
+			rcx += rc;
+		}
+
+		for (int i = 0; i < flatCount; i++) {
+			populateFlatEvents(flatPositions[i], flatSlots[i]);
+		}
+	}
+
+	final void populateBand(int tileY) {
+		final boolean generic = this.genericEvents;
+
+		if (!edgesReady) {
+			if (generic) {
+				prepareEdgesGeneric();
+			} else {
+				prepareEdges();
+			}
+
+			edgesReady = true;
+		}
+
+		final int y0 = tileY << TILE_AXIS_SHIFT;
+		eventY0 = y0;
+		eventLimit = (y0 + 7) << 1;
+		if (STATS) STAT_EVENT_ROWS += 8;
+
+		if (generic) {
+			populateBandGeneric(y0);
+		} else {
+			EVENT_FILLERS[eventKey].apply();
+		}
+
+		if (dilate) {
+			final int[] events = eventData;
+
+			for (int y = y0 << 1, limit = (y0 + 7) << 1; y <= limit; y += 2) {
+				final int l = events[y];
+				final int r = events[y + 1];
+
+				if (l <= r) {
+					events[y] = l - TEST_DILATION_PIXELS;
+					events[y + 1] = r + TEST_DILATION_PIXELS;
+				}
+			}
+		}
+
+		// tiles between the widest left event and the narrowest right event are covered on every row
+		final int[] data = eventData;
+		final int base = y0 << 1;
+		int maxLeft = data[base];
+		int minRight = data[base + 1];
+
+		for (int i = base + 2; i < base + 16; i += 2) {
+			final int l = data[i];
+			final int r = data[i + 1];
+			if (l > maxLeft) maxLeft = l;
+			if (r < minRight) minRight = r;
+		}
+
+		bandInnerFirst = (maxLeft + 7) >> TILE_AXIS_SHIFT;
+		bandInnerLast = (minRight - 7) >> TILE_AXIS_SHIFT;
 	}
 }

@@ -34,44 +34,17 @@ public class Constants {
 	static final int PRECISE_PIXEL_SIZE = 1 << PRECISION_BITS;
 	static final int PRECISE_PIXEL_CENTER = PRECISE_PIXEL_SIZE / 2;
 	static final int SCANT_PRECISE_PIXEL_CENTER = PRECISE_PIXEL_CENTER - 1;
-	// CELERITAS: 8 upstream; 7 gives a 1024px buffer, which matches 2048's culling to within 0.1% at ~1.7x the speed
-	static final int TILE_WIDTH_BITS = 7;
-	static final int TILE_WIDTH = 1 << TILE_WIDTH_BITS;
-	static final int TILE_WIDTH_MASK = TILE_WIDTH - 1;
-	public static final int PIXEL_WIDTH = TILE_WIDTH * TILE_PIXEL_DIAMETER;
-	static final int MAX_PIXEL_X = PIXEL_WIDTH - 1;
-	static final int HALF_PIXEL_WIDTH = PIXEL_WIDTH / 2;
-	static final int PRECISE_WIDTH = PIXEL_WIDTH << PRECISION_BITS;
-	static final int PRECISE_WIDTH_MAX = PRECISE_WIDTH - 1;
-	static final int HALF_PRECISE_WIDTH = PRECISE_WIDTH / 2;
+	// CELERITAS: the buffer size is chosen per rasterizer and per axis (see AbstractRasterizer.resize); upstream
+	// fixed it at 2048px square.
+	/** Occlusion buffer size along one axis in tiles, as a power of two: 6 = 512 px, 7 = 1024 px, 8 = 2048 px. */
+	public static final int MIN_SIZE_BITS = 6;
+	public static final int DEFAULT_SIZE_BITS = 7;
+	public static final int MAX_SIZE_BITS = 8;
 
-	/**
-	 * clamp to this to ensure value + half pixel rounds down to last pixel.
-	 */
-	static final int PRECISE_WIDTH_CLAMP = PRECISE_WIDTH - PRECISE_PIXEL_CENTER;
-	// CELERITAS: 8 upstream. See TILE_WIDTH_BITS
-	static final int TILE_HEIGHT_BITS = 7;
-	static final int TILE_HEIGHT = 1 << TILE_HEIGHT_BITS;
-	static final int TILE_HEIGHT_MASK = (TILE_HEIGHT - 1) << TILE_WIDTH_BITS;
-	public static final int PIXEL_HEIGHT = TILE_HEIGHT * TILE_PIXEL_DIAMETER;
-	static final int MAX_PIXEL_Y = PIXEL_HEIGHT - 1;
-	static final int HALF_PIXEL_HEIGHT = PIXEL_HEIGHT / 2;
-	static final int PRECISE_HEIGHT = PIXEL_HEIGHT << PRECISION_BITS;
-	static final int PRECISE_HEIGHT_MAX = PRECISE_HEIGHT - 1;
-	static final int PRECISE_CLIP_MAX = PRECISE_HEIGHT - PRECISE_PIXEL_CENTER;
-	static final int HALF_PRECISE_HEIGHT = PRECISE_HEIGHT / 2;
+	// CELERITAS: pixels added on every side of a tested polygon so that a visible strip narrower than the pixel
+	// pitch still reaches a sampled pixel centre. One pixel covers centre sampling exactly; occluders are never grown.
+	static final int TEST_DILATION_PIXELS = 1;
 
-	/**
-	 * clamp to this to ensure value + half pixel rounds down to last pixel.
-	 */
-	static final int PRECISE_HEIGHT_CLAMP = PRECISE_HEIGHT - PRECISE_PIXEL_CENTER;
-	static final int GUARD_SIZE = 512 << PRECISION_BITS;
-	static final int GUARD_MAX = PRECISE_WIDTH + GUARD_SIZE;
-	static final int GUARD_MIN = -GUARD_SIZE;
-	static final int CLIP_RANGE = PRECISE_WIDTH + GUARD_SIZE * 2;
-	static final int CLIP_MASK = ~(CLIP_RANGE - 1);
-	static final int TILE_COUNT = TILE_WIDTH * TILE_HEIGHT;
-	static final long[] EMPTY_BITS = new long[TILE_COUNT];
 	public static final int CAMERA_PRECISION_BITS = 12;
 	static final int CAMERA_PRECISION_UNITY = 1 << CAMERA_PRECISION_BITS;
 	static final int CAMERA_PRECISION_CHUNK_MAX = 18 * CAMERA_PRECISION_UNITY;
@@ -254,7 +227,14 @@ public class Constants {
 	static final int IDX_DX1 = IDX_DY0 + 1;
 	static final int IDX_DY1 = IDX_DX1 + 1;
 
-	static final int VERTEX_DATA_LENGTH = IDX_DY1 + 1;
+	static final int IDX_EX0 = IDX_DY1 + 1;
+	static final int IDX_EY0 = IDX_EX0 + 1;
+	static final int IDX_EX1 = IDX_EY0 + 1;
+	static final int IDX_EY1 = IDX_EX1 + 1;
+	static final int IDX_FX0 = IDX_EY1 + 1;
+	static final int IDX_FY0 = IDX_FX0 + 1;
+	static final int IDX_FX1 = IDX_FY0 + 1;
+	static final int IDX_FY1 = IDX_FX1 + 1;
+	static final int VERTEX_DATA_LENGTH = IDX_FY1 + 1;
 
-	static final int EVENT_DATA_LENGTH = PIXEL_HEIGHT * 2;
 }
