@@ -56,7 +56,7 @@ public class BoxFinder {
 
         clearSectionBits();
 
-        voxelCount = voxelCount(sourceBits, sourceIndex);
+        voxelCount = voxelCount(source, 0);
         markBoxSlices();
         markBoxNeighborSlices();
         buildSortedBoxes();
