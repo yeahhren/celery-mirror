@@ -2,8 +2,11 @@ package org.embeddedt.embeddium.impl.render.chunk.occlusion;
 
 import it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import org.embeddedt.embeddium.impl.render.chunk.occlusion.geometry.BoxFinder;
+import org.embeddedt.embeddium.impl.render.chunk.occlusion.geometry.OccluderBoxes;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Arrays;
 import java.util.BitSet;
 
 /**
@@ -27,8 +30,6 @@ public class SectionVisibilityBuilder {
 
     private final BitSet blocks;
     private final RenderableBounds renderableBounds = new RenderableBounds();
-
-    private boolean floodFilled;
 
     private static int[] buildFloodfillIndices() {
         IntArrayList indicesList = new IntArrayList(TOTAL_BLOCKS - (SECTION_AXIS_SIZE - 2) * (SECTION_AXIS_SIZE - 2) * (SECTION_AXIS_SIZE - 2));
@@ -71,24 +72,45 @@ public class SectionVisibilityBuilder {
     }
 
     public int @Nullable [] computeOccluderBoxes() {
-        if (this.floodFilled) {
-            throw new IllegalStateException("opacity was consumed by computeVisibilityEncoding()");
+        return dataFrom(this.blocks, this.renderableBounds);
+    }
+
+    static int bounds(int[] data) {
+        return data[0];
+    }
+
+    private static int @Nullable [] dataFrom(BitSet blocks, RenderableBounds bounds) {
+        if (blocks.isEmpty() && bounds.isEmpty()) {
+            return null;
         }
 
-        return OccluderBoxBuilder.dataFrom(this.blocks, this.renderableBounds);
+        int[] boxes = blocks.isEmpty() ? null
+                : OccluderBoxes.from(Arrays.copyOf(blocks.toLongArray(), BoxFinder.INTERIOR_CACHE_WORDS));
+
+        int count = boxes == null ? 0 : boxes.length;
+        int[] data = new int[count + 1];
+        data[0] = bounds.packed();
+
+        if (boxes != null) {
+            System.arraycopy(boxes, 0, data, 1, count);
+        }
+
+        return data;
     }
 
     private long computeWithFloodFill() {
-        this.floodFilled = true;
         long resultEncoding = 0;
-        var blocks = this.blocks;
+        // The fill marks cells as visited by setting their bit, which would corrupt the opacity data other
+        // callers (computeOccluderBoxes()) still need. Clone it into scratch space instead of mutating
+        // this.blocks in place; opaque cells start pre-marked since the fill must not pass through them.
+        BitSet visited = (BitSet) this.blocks.clone();
         BitSet escapedFaces = new BitSet(GraphDirection.COUNT);
         IntArrayFIFOQueue queue = new IntArrayFIFOQueue();
         for (int i : INDICES_TO_INITIATE_FLOODFILL) {
-            if (!blocks.get(i)) {
+            if (!visited.get(i)) {
                 escapedFaces.clear();
                 queue.clear();
-                this.exploreFrom(escapedFaces, queue, i);
+                exploreFrom(visited, escapedFaces, queue, i);
                 for (int dir = escapedFaces.nextSetBit(0); dir >= 0; dir = escapedFaces.nextSetBit(dir+1)) {
                     for (int dir2 = escapedFaces.nextSetBit(0); dir2 >= 0; dir2 = escapedFaces.nextSetBit(dir2+1)) {
                         resultEncoding |= 1L << VisibilityEncoding.bit(dir, dir2);
@@ -99,20 +121,19 @@ public class SectionVisibilityBuilder {
         return resultEncoding;
     }
 
-    private void exploreFrom(BitSet escapedFaces, IntArrayFIFOQueue queue, int startIndex) {
+    private static void exploreFrom(BitSet visited, BitSet escapedFaces, IntArrayFIFOQueue queue, int startIndex) {
         queue.enqueue(startIndex);
-        var blocks = this.blocks;
         // Mark the start location as handled
-        blocks.set(startIndex, true);
+        visited.set(startIndex, true);
         while (!queue.isEmpty()) {
             int idx = queue.dequeueInt();
             for (int dir = 0; dir < GraphDirection.COUNT; dir++) {
                 int neighborIdx = getNeighborIndex(idx, dir);
                 if (neighborIdx >= 0) {
                     // We can move within the section in that direction
-                    if (!blocks.get(neighborIdx)) {
+                    if (!visited.get(neighborIdx)) {
                         // Mark this location as handled
-                        blocks.set(neighborIdx, true);
+                        visited.set(neighborIdx, true);
                         queue.enqueue(neighborIdx);
                     }
                 } else {

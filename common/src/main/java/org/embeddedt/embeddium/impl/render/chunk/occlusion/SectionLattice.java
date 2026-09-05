@@ -833,7 +833,7 @@ public final class SectionLattice {
     }
 
     private static int boundsOf(int @Nullable [] occluderData) {
-        return occluderData != null ? OccluderBoxBuilder.bounds(occluderData) : 0;
+        return occluderData != null ? SectionVisibilityBuilder.bounds(occluderData) : 0;
     }
 
     private void install(RenderSection section) {

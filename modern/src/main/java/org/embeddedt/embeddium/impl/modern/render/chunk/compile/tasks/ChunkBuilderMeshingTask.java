@@ -11,18 +11,15 @@ import net.minecraft.world.level.block.AirBlock;
 import org.embeddedt.embeddium.api.render.chunk.SectionInfoBuilder;
 import org.embeddedt.embeddium.api.render.texture.SpriteUtil;
 import org.embeddedt.embeddium.impl.modern.render.chunk.compile.ModernChunkBuildContext;
-import org.embeddedt.embeddium.impl.modern.render.chunk.occlusion.ModernGraphDirection;
 import org.embeddedt.embeddium.impl.render.chunk.RenderSection;
 import org.embeddedt.embeddium.impl.render.chunk.compile.*;
 import org.embeddedt.embeddium.impl.modern.render.chunk.compile.pipeline.BlockRenderCache;
 import org.embeddedt.embeddium.impl.modern.render.chunk.compile.pipeline.BlockRenderContext;
 import org.embeddedt.embeddium.impl.modern.render.chunk.compile.pipeline.GeometryCategory;
 import org.embeddedt.embeddium.impl.render.chunk.compile.tasks.ChunkBuilderTask;
-import org.embeddedt.embeddium.impl.render.chunk.data.BuiltRenderSectionData;
 import org.embeddedt.embeddium.impl.render.chunk.data.BuiltSectionMeshParts;
 import org.embeddedt.embeddium.impl.render.chunk.data.MinecraftBuiltRenderSectionData;
-import org.embeddedt.embeddium.impl.render.chunk.occlusion.OccluderBoxBuilder;
-import org.embeddedt.embeddium.impl.render.chunk.occlusion.VisibilityEncoding;
+import org.embeddedt.embeddium.impl.render.chunk.occlusion.SectionVisibilityBuilder;
 import org.embeddedt.embeddium.impl.render.chunk.terrain.TerrainRenderPass;
 import org.embeddedt.embeddium.impl.util.WorldUtil;
 import org.embeddedt.embeddium.impl.util.task.CancellationToken;
@@ -33,7 +30,6 @@ import net.minecraft.CrashReportCategory;
 import net.minecraft.ReportedException;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
-import net.minecraft.client.renderer.chunk.VisGraph;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -83,8 +79,7 @@ public class ChunkBuilderMeshingTask extends ChunkBuilderTask<ChunkBuildOutput> 
     public ChunkBuildOutput execute(ChunkBuildContext jobContext, CancellationToken cancellationToken) {
         ModernChunkBuildContext buildContext = (ModernChunkBuildContext)jobContext;
         MinecraftBuiltRenderSectionData<TextureAtlasSprite, BlockEntity> renderData = new MinecraftBuiltRenderSectionData<>();
-        VisGraph occluder = new VisGraph();
-        OccluderBoxBuilder occluderBoxes = this.rasterOcclusion ? new OccluderBoxBuilder() : null;
+        SectionVisibilityBuilder occluder = new SectionVisibilityBuilder();
 
         ChunkBuildBuffers buffers = buildContext.buffers;
         buffers.init(renderData, this.render.getSectionIndex());
@@ -137,8 +132,8 @@ public class ChunkBuilderMeshingTask extends ChunkBuilderTask<ChunkBuildOutput> 
                         blockPos.set(x, y, z);
                         modelOffset.set(x & 15, y & 15, z & 15);
 
-                        if (occluderBoxes != null) {
-                            occluderBoxes.markRenderable(x, y, z);
+                        if (this.rasterOcclusion) {
+                            occluder.markRenderable(x, y, z);
                         }
 
                         //? if shaders && >=1.17 {
@@ -232,11 +227,7 @@ public class ChunkBuilderMeshingTask extends ChunkBuilderTask<ChunkBuildOutput> 
                         }
 
                         if (blockState.isSolidRender(/*? if <1.21.11 {*/ slice, blockPos /*?}*/)) {
-                            occluder.setOpaque(blockPos);
-
-                            if (occluderBoxes != null) {
-                                occluderBoxes.markOpaque(x, y, z);
-                            }
+                            occluder.markOpaque(x, y, z);
                         }
                     }
                 }
@@ -257,20 +248,15 @@ public class ChunkBuilderMeshingTask extends ChunkBuilderTask<ChunkBuildOutput> 
             renderData.hasBlockGeometry = true;
         }
 
-        encodeVisibilityData(occluder, renderData);
-
-        if (occluderBoxes != null) {
-            renderData.occluderBoxes = occluderBoxes.build();
+        if (this.rasterOcclusion) {
+            renderData.occluderBoxes = occluder.computeOccluderBoxes();
         }
+
+        renderData.visibilityData = occluder.computeVisibilityEncoding();
 
         postSectionDataBuiltEvent(renderData);
 
         return new ChunkBuildOutput(this.render, renderData, meshes, this.buildTime);
-    }
-
-    private static void encodeVisibilityData(VisGraph occluder, BuiltRenderSectionData renderData) {
-        var data = occluder.resolve();
-        renderData.visibilityData = VisibilityEncoding.encode((from, to) -> data.visibilityBetween(ModernGraphDirection.toEnum(from), ModernGraphDirection.toEnum(to)));
     }
 
     private static void postSectionDataBuiltEvent(MinecraftBuiltRenderSectionData<TextureAtlasSprite, BlockEntity> renderData) {
