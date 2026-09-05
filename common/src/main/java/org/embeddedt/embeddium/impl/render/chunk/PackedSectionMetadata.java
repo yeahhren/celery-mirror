@@ -58,12 +58,6 @@ public final class PackedSectionMetadata {
     private static final int VISUALS_FLAGS_SHIFT = 46;
     private static final long VISUALS_FLAGS_MASK = 0b111L;
 
-    /**
-     * Fields whose changes can alter the result of a visibility search or its
-     * render-list output: visibility graph data and visual-presence flags.
-     */
-    public static final long GRAPH_INPUT_MASK = VISIBILITY_MASK | (VISUALS_FLAGS_MASK << VISUALS_FLAGS_SHIFT);
-
     // Bits 49..51: 0 means no pending update; otherwise ordinal + 1.
     private static final int PENDING_UPDATE_SHIFT = 49;
     private static final long PENDING_UPDATE_MASK = 0b111L;
@@ -75,6 +69,12 @@ public final class PackedSectionMetadata {
     // Bit 53: the section's built data has occluder boxes.
     private static final int HAS_OCCLUDER_DATA_BIT = 53;
     private static final long HAS_OCCLUDER_DATA_FLAG = 1L << HAS_OCCLUDER_DATA_BIT;
+
+    /**
+     * Fields whose changes can alter the result of a visibility search or its
+     * render-list output: visibility graph data and visual-presence flags.
+     */
+    public static final long GRAPH_INPUT_MASK = VISIBILITY_MASK | (VISUALS_FLAGS_MASK << VISUALS_FLAGS_SHIFT);
 
     /** Returns only the visibility graph field. */
     public static long getVisibilityData(long packed) {

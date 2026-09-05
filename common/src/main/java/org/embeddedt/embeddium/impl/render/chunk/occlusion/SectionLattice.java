@@ -277,13 +277,18 @@ public final class SectionLattice {
         long previous = this.sectionMeta[idx];
         this.sectionMeta[idx] = packedMetadata;
 
+        boolean occluderChanged = false;
+
         if (this.rasterOcclusion) {
             int[] data = PackedSectionMetadata.hasOccluderData(packedMetadata) ? occluderDataOf(this.latticeSection[idx]) : null;
+            // A rebuild allocates a fresh array, so identity is enough to detect
+            // new boxes even when the packed metadata is otherwise unchanged.
+            occluderChanged = this.occluderData[idx] != data;
             this.occluderData[idx] = data;
             this.occluderBounds[idx] = boundsOf(data);
         }
 
-        return ((previous ^ packedMetadata) & PackedSectionMetadata.GRAPH_INPUT_MASK) != 0;
+        return occluderChanged || ((previous ^ packedMetadata) & PackedSectionMetadata.GRAPH_INPUT_MASK) != 0;
     }
 
     /**
