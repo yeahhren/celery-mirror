@@ -202,7 +202,7 @@ public final class RasterOccluder extends BoxOccluder {
             return SectionVisibility.VISIBLE;
         }
 
-        // tests are dilated by a pixel inside the rasterizer, so no world-space fuzz is needed
+        // no world-space fuzz: RenderableBounds already carries the model extent
         if (isBoxVisible(bounds, 0)) {
             return SectionVisibility.VISIBLE;
         }
