@@ -150,12 +150,6 @@ public final class SectionLattice {
      */
     int[] occluderBounds;
 
-    /**
-     * Set in a cell's {@link #sectionMeta} word when it has occluder data, so the raster test can skip the
-     * pointer load for the many cells, most of them sky, that have none. Bit 53 is outside every field of
-     * {@link PackedSectionMetadata}, and every reader masks the fields it wants.
-     */
-    static final long OCCLUDER_DATA_FLAG = 1L << 53;
     RenderSection[] latticeSection;
 
     // Queue entries ((packedLocalXYZ << 32) | latticeIndex) of the cells the last main search reported visible, in
@@ -290,8 +284,8 @@ public final class SectionLattice {
         }
 
         long previous = this.sectionMeta[idx];
-        int[] data = occluderDataOf(this.latticeSection[idx]);
-        this.sectionMeta[idx] = withOccluderFlag(packedMetadata, data);
+        this.sectionMeta[idx] = packedMetadata;
+        int[] data = PackedSectionMetadata.hasOccluderData(packedMetadata) ? occluderDataOf(this.latticeSection[idx]) : null;
         this.occluderData[idx] = data;
         this.occluderBounds[idx] = boundsOf(data);
 
@@ -842,10 +836,6 @@ public final class SectionLattice {
         return occluderData != null ? OccluderBoxBuilder.bounds(occluderData) : 0;
     }
 
-    private static long withOccluderFlag(long packedMetadata, int @Nullable [] occluderData) {
-        return occluderData != null ? packedMetadata | OCCLUDER_DATA_FLAG : packedMetadata;
-    }
-
     private void install(RenderSection section) {
         if (this.visitState == null) {
             return;
@@ -863,8 +853,9 @@ public final class SectionLattice {
         }
         this.latticeSection[idx] = section;
         this.regionOfCell[idx] = section.getRegion().getId();
-        int[] data = occluderDataOf(section);
-        this.sectionMeta[idx] = withOccluderFlag(section.getPackedMetadata(), data);
+        long packedMetadata = section.getPackedMetadata();
+        this.sectionMeta[idx] = packedMetadata;
+        int[] data = PackedSectionMetadata.hasOccluderData(packedMetadata) ? occluderDataOf(section) : null;
         this.occluderData[idx] = data;
         this.occluderBounds[idx] = boundsOf(data);
         this.installedCount++;

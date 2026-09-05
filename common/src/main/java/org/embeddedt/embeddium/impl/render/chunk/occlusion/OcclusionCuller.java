@@ -303,7 +303,7 @@ public class OcclusionCuller {
 
             if (this.rasterActive && visible) {
                 RasterOccluder.SectionVisibility result = this.rasterTest(idx, chunkX, chunkY, chunkZ, camX, camY, camZ,
-                        compactMeta, (sm & SectionLattice.OCCLUDER_DATA_FLAG) != 0, regionId, regionX, regionY, regionZ);
+                        compactMeta, PackedSectionMetadata.hasOccluderData(sm), regionId, regionX, regionY, regionZ);
                 visible = result == RasterOccluder.SectionVisibility.VISIBLE;
                 traverse = result != RasterOccluder.SectionVisibility.HIDDEN;
             }
