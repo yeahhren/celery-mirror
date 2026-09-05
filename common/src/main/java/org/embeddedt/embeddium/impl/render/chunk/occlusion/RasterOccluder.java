@@ -103,7 +103,19 @@ public final class RasterOccluder extends BoxOccluder {
         chooseBufferSize(vpMatrix, searchDistance);
         invalidate();
         prepareScene(viewVersion, transform.x, transform.y, transform.z,
-                Matrix4L::loadIdentity, m -> RasterMatrices.copy(vpMatrix, m));
+                Matrix4L::loadIdentity, m -> copyMatrix(vpMatrix, m));
+    }
+
+    /**
+     * {@link Matrix4L} indexes {@code a<row><col>} while JOML indexes {@code m<col><row>}, so this
+     * transposes. Feeding it straight through instead still produces plausible-looking output.
+     */
+    private static void copyMatrix(Matrix4fc src, Matrix4L dst) {
+        dst.set(
+                src.m00(), src.m10(), src.m20(), src.m30(),
+                src.m01(), src.m11(), src.m21(), src.m31(),
+                src.m02(), src.m12(), src.m22(), src.m32(),
+                src.m03(), src.m13(), src.m23(), src.m33());
     }
 
     /**
