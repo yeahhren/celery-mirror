@@ -71,6 +71,10 @@ public final class VoxelWorld {
             return by < SEA_LEVEL ? WATER : AIR;
         }
 
+        if (this.isSolidGround()) {
+            return SOLID;
+        }
+
         if (by < surface - CAVE_MARGIN) {
             return row.isCave(bx) ? AIR : SOLID;
         }
@@ -85,6 +89,11 @@ public final class VoxelWorld {
      */
     CaveRow caveRow(CaveLattice lattice, int by, int bz) {
         return new CaveRow(this, lattice, by, bz);
+    }
+
+    /** {@return whether everything below the surface is solid, with no caves and no cutouts} */
+    private boolean isSolidGround() {
+        return this.type == WorldType.PLAINS || this.type == WorldType.HILLS;
     }
 
     /** {@return whether this world has no blocks at all} */
@@ -154,6 +163,11 @@ public final class VoxelWorld {
     public int surfaceHeight(int bx, int bz) {
         if (this.type == WorldType.CAVES) {
             return Integer.MAX_VALUE;
+        }
+
+        if (this.type == WorldType.FLAT || this.type == WorldType.PLAINS) {
+            // the SURFACE height at the origin, so Cameras.surfaceCameraY(0, 0) is at eye height here too
+            return (int) Math.floor(sectionHeight(0.0, 0.0) * 16.0);
         }
 
         return (int) Math.floor(sectionHeight(bx * (1.0 / 16.0), bz * (1.0 / 16.0)) * 16.0);

@@ -1,0 +1,195 @@
+package org.embeddedt.embeddium.impl.render.chunk.occlusion;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class RasterBudgetTest {
+    /** Squared chunk distance of the farthest section in the synthetic frames; a 32 chunk render distance. */
+    private static final int FARTHEST = 32 * 32;
+
+    /** The bound the culler would hand the controller for such a search. */
+    private static final int CEILING = FARTHEST + 1;
+
+    /**
+     * Runs one frame over far sections spread evenly in squared distance from just past the near range to
+     * {@link #FARTHEST}, where a fraction {@code culledFraction} of admitted tests cull.
+     */
+    private static void frame(RasterBudget budget, int far, double culledFraction) {
+        frame(budget, far, FARTHEST, culledFraction);
+    }
+
+    /** As {@link #frame(RasterBudget, int, double)}, with the sections spread only out to {@code farthest}. */
+    private static void frame(RasterBudget budget, int far, int farthest, double culledFraction) {
+        budget.beginFrame(CEILING);
+        int admitted = 0;
+
+        for (int i = 0; i < far; i++) {
+            int squaredDist = RasterOccluder.NEAR_SQUARED_CHUNK_DIST + 1
+                    + (int) ((long) i * (farthest - RasterOccluder.NEAR_SQUARED_CHUNK_DIST - 1) / Math.max(1, far - 1));
+
+            if (budget.shouldTest(squaredDist)) {
+                admitted++;
+                if (admitted * culledFraction >= budget.culled() + 1) {
+                    budget.recordCulled();
+                }
+            }
+        }
+
+        budget.endFrame();
+    }
+
+    @Test
+    void startsAtFloorAndTestsOnlyTheNearShell() {
+        var budget = new RasterBudget();
+        frame(budget, 5000, 0.0);
+        assertEquals(RasterBudget.FLOOR, budget.limit());
+        assertFalse(budget.wasFullPass());
+        assertTrue(budget.tested() < 5000 / 10, "tested " + budget.tested());
+        assertTrue(budget.tested() >= RasterBudget.MIN_SAMPLE, "tested " + budget.tested());
+    }
+
+    @Test
+    void lowYieldSettlesAtFloor() {
+        var budget = new RasterBudget();
+
+        for (int i = 0; i < 40; i++) {
+            frame(budget, 5000, 0.01);
+        }
+
+        assertEquals(RasterBudget.FLOOR, budget.limit());
+        assertFalse(budget.wasFullPass());
+    }
+
+    @Test
+    void highYieldRampsToFullPassByDoubling() {
+        var budget = new RasterBudget();
+        int previous = budget.limit();
+        int frames = 0;
+
+        do {
+            frame(budget, 4000, 0.9);
+            frames++;
+            assertTrue(budget.limit() <= previous * 2, "limit grew faster than doubling");
+            previous = budget.limit();
+        } while (!budget.wasFullPass() && frames < 32);
+
+        assertTrue(budget.wasFullPass(), "never reached a full pass");
+        // 12 -> 1025 is seven doublings, plus a couple of frames for the average to cross the threshold
+        assertTrue(frames <= 10, "took " + frames + " frames");
+        assertEquals(CEILING, budget.limit(), "limit should stop at the ceiling");
+    }
+
+    @Test
+    void fullPassComesBackDownWhenYieldDrops() {
+        var budget = new RasterBudget();
+
+        for (int i = 0; i < 12; i++) {
+            frame(budget, 4000, 0.9);
+        }
+        assertTrue(budget.wasFullPass());
+
+        int frames = 0;
+
+        while (budget.limit() != RasterBudget.FLOOR && frames < 40) {
+            frame(budget, 4000, 0.0);
+            frames++;
+        }
+
+        assertEquals(RasterBudget.FLOOR, budget.limit());
+        // the average needs about ten frames to decay below the low threshold, then seven halvings
+        assertTrue(frames <= 20, "took " + frames + " frames");
+    }
+
+    @Test
+    void midYieldHolds() {
+        var budget = new RasterBudget();
+
+        // ramp a step, then feed a yield inside the dead band until the average has decayed into it
+        frame(budget, 4000, 1.0);
+
+        while (budget.yield() >= 0.15f) {
+            frame(budget, 4000, 0.10);
+        }
+
+        int held = budget.limit();
+        assertTrue(held > RasterBudget.FLOOR);
+        assertFalse(budget.wasFullPass());
+
+        for (int i = 0; i < 20; i++) {
+            frame(budget, 4000, 0.10);
+        }
+
+        assertEquals(held, budget.limit());
+    }
+
+    @Test
+    void tooSmallASampleLeavesEverythingAlone() {
+        var budget = new RasterBudget();
+        frame(budget, 4000, 0.9);
+        frame(budget, 4000, 0.9);
+        int limit = budget.limit();
+        float yield = budget.yield();
+
+        // a handful of sections, all within the testable distance
+        frame(budget, RasterBudget.MIN_SAMPLE - 1, budget.limit(), 1.0);
+
+        assertTrue(budget.wasFullPass());
+        assertEquals(limit, budget.limit());
+        assertEquals(yield, budget.yield());
+    }
+
+    @Test
+    void fewFarSectionsAreTestedInFullWithoutMovingTheLimit() {
+        var budget = new RasterBudget();
+        // an enclosed space: few sections, none beyond twice the floor's distance
+        frame(budget, RasterBudget.CHEAP_PASS, RasterBudget.FLOOR * 4, 0.0);
+        assertTrue(budget.wasFullPass());
+        assertEquals(RasterBudget.FLOOR, budget.limit());
+
+        // the next frame reaches many more: only the first CHEAP_PASS beyond the limit are admitted
+        frame(budget, 4000, 0.0);
+        assertFalse(budget.wasFullPass());
+        assertTrue(budget.tested() >= RasterBudget.CHEAP_PASS, "tested " + budget.tested());
+        assertTrue(budget.tested() < 4000 / 10, "tested " + budget.tested());
+    }
+
+    @Test
+    void nothingIsTestedBeyondTwiceTheLimitsDistance() {
+        var budget = new RasterBudget();
+        budget.beginFrame(CEILING);
+        assertEquals(RasterBudget.FLOOR * 4, budget.testableLimit());
+
+        // a cheap frame, whose few sections lie beyond the testable distance, still admits none of them
+        for (int i = 0; i < RasterBudget.CHEAP_PASS / 2; i++) {
+            assertFalse(budget.shouldTest(RasterBudget.FLOOR * 4 + 1));
+        }
+        assertTrue(budget.shouldTest(RasterBudget.FLOOR * 4));
+        budget.endFrame();
+
+        budget.pin(RasterBudget.UNBOUNDED);
+        budget.beginFrame(CEILING);
+        assertEquals(RasterBudget.UNBOUNDED, budget.testableLimit());
+    }
+
+    @Test
+    void pinnedLimitNeverMoves() {
+        var budget = new RasterBudget();
+        budget.pin(RasterBudget.UNBOUNDED);
+
+        for (int i = 0; i < 20; i++) {
+            frame(budget, 4000, 0.0);
+            assertTrue(budget.wasFullPass());
+        }
+
+        budget.pin(RasterBudget.FLOOR);
+
+        for (int i = 0; i < 20; i++) {
+            frame(budget, 4000, 1.0);
+            assertEquals(RasterBudget.FLOOR, budget.limit());
+            assertFalse(budget.wasFullPass());
+        }
+    }
+}
