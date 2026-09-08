@@ -2,6 +2,7 @@ package org.embeddedt.embeddium.impl.render.chunk.vertex.builder;
 
 import org.embeddedt.embeddium.impl.render.chunk.terrain.material.Material;
 import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkVertexEncoder;
+import org.embeddedt.embeddium.impl.render.chunk.sorting.SortState;
 import org.embeddedt.embeddium.impl.render.chunk.sorting.TranslucentQuadAnalyzer;
 import org.jetbrains.annotations.Nullable;
 import static org.taumc.celeritas.lwjgl.LWJGLServiceProvider.LWJGL;
@@ -106,7 +107,7 @@ public class ChunkMeshBufferBuilder {
     }
 
     @Nullable
-    public TranslucentQuadAnalyzer.SortState getSortState() {
+    public SortState getSortState() {
         return this.analyzer != null ? this.analyzer.getSortState() : null;
     }
 

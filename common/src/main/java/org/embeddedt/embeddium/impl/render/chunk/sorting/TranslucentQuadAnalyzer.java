@@ -14,62 +14,12 @@ public class TranslucentQuadAnalyzer {
     private final Vector3f currentNormal = new Vector3f();
     private final Vector3f globalNormal = new Vector3f();
     private final BitSet normalSigns = new BitSet(EXPECTED_QUADS);
-    private static final BitSet EMPTY = new BitSet();
     private int currentVertex;
     private boolean hasDistinctNormals;
-
-    public enum Level {
-        /**
-         * No sorting is required of the current section.
-         */
-        NONE,
-        /**
-         * Sorting is required once during meshing.
-         */
-        STATIC,
-        /**
-         * Sorting is required any time the camera moves.
-         */
-        DYNAMIC;
-
-        public static final Level[] VALUES = values();
-
-        public boolean requiresDynamicSorting() {
-            return this.ordinal() >= Level.DYNAMIC.ordinal();
-        }
-    }
 
     public TranslucentQuadAnalyzer() {
         for(int i = 0; i < 4; i++) {
             vertexPositions[i] = new Vector3f();
-        }
-    }
-
-    public record SortState(Level level, float[] centers, int centersLength, BitSet normalSigns, Vector3f sharedNormal) {
-        public static final SortState NONE = new SortState(Level.NONE, null, 0, null, null);
-
-        public boolean requiresDynamicSorting() {
-            return level.requiresDynamicSorting();
-        }
-
-        public SortState compactForStorage() {
-            if(this == NONE || requiresDynamicSorting()) {
-                return this;
-            } else {
-                return new SortState(level, null, 0, null, null);
-            }
-        }
-
-        public static SortState compacted(SortState state) {
-            return state != null ? state.compactForStorage() : null;
-        }
-    }
-
-    private static BitSet cloneBits(BitSet bits) {
-        if(bits.isEmpty()) {
-            return EMPTY;
-        } else {
-            return (BitSet)bits.clone();
         }
     }
 
@@ -104,35 +54,26 @@ public class TranslucentQuadAnalyzer {
     }
 
     public SortState getSortState() {
-        if(quadCenters.isEmpty()) {
+        int quadCount = quadCenters.size() / 3;
+
+        if (quadCount == 0) {
             return SortState.NONE;
-        } else {
-            Level sortLevel;
-
-            // Figure out what sort level is required
-            if(hasDistinctNormals) {
-                // Must use dynamic sort
-                sortLevel = Level.DYNAMIC;
-            } else {
-                // If all quads are on the same plane we can use NONE sorting, otherwise we need to sort statically to put
-                // them in the right order
-                sortLevel = areAllQuadsOnSamePlane() ? Level.NONE : Level.STATIC;
-            }
-
-            SortState finalState;
-
-            if (sortLevel == Level.NONE) {
-                finalState = SortState.NONE;
-            } else if (sortLevel.requiresDynamicSorting()) {
-                // Clone everything
-                finalState = new SortState(sortLevel, quadCenters.toArray(new float[0]), quadCenters.size(), cloneBits(normalSigns), new Vector3f(globalNormal));
-            } else {
-                // Just make a thin wrapper around our backing objects
-                finalState = new SortState(sortLevel, quadCenters.elements(), quadCenters.size(), normalSigns, globalNormal);
-            }
-
-            return finalState;
         }
+
+        if (hasDistinctNormals) {
+            // The order depends on the camera, so copy the centers and re-sort whenever it moves
+            return new SortState.Dynamic(quadCenters.toFloatArray());
+        }
+
+        if (areAllQuadsOnSamePlane()) {
+            // Coplanar quads never occlude each other, so any order is correct
+            return SortState.NONE;
+        }
+
+        // Parallel but spread over several planes: the order cannot change, so sort once here and keep only the
+        // result. The backing array and the sign bits are consumed before we return, so neither needs copying.
+        return new SortState.Static(TranslucentSorter.sortNormalRelative(quadCenters.elements(), quadCount,
+                globalNormal.x, globalNormal.y, globalNormal.z, normalSigns));
     }
 
     public void clear() {

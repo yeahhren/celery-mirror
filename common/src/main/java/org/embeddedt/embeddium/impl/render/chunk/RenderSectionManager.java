@@ -28,7 +28,6 @@ import org.embeddedt.embeddium.impl.render.chunk.lists.SectionTicker;
 import org.embeddedt.embeddium.impl.render.chunk.lists.SortedRenderLists;
 import org.embeddedt.embeddium.impl.render.chunk.metrics.RenderSectionMetricsTracker;
 import org.embeddedt.embeddium.impl.render.chunk.occlusion.AsyncOcclusionMode;
-import org.embeddedt.embeddium.impl.render.chunk.occlusion.VisibilityEncoding;
 import org.embeddedt.embeddium.impl.render.chunk.region.RenderRegion;
 import org.embeddedt.embeddium.impl.render.chunk.region.RenderRegionManager;
 import org.embeddedt.embeddium.impl.render.chunk.shader.ChunkShaderFogComponent;
@@ -39,7 +38,7 @@ import org.embeddedt.embeddium.impl.render.viewport.Viewport;
 import org.embeddedt.embeddium.impl.render.viewport.frustum.ShadowSearchFrustum;
 import org.embeddedt.embeddium.impl.util.PositionUtil;
 import org.embeddedt.embeddium.impl.util.iterator.ByteIterator;
-import org.embeddedt.embeddium.impl.render.chunk.sorting.TranslucentQuadAnalyzer;
+import org.embeddedt.embeddium.impl.render.chunk.sorting.SortState;
 import org.embeddedt.embeddium.impl.util.suppliers.ExpiringSupplier;
 import org.jetbrains.annotations.MustBeInvokedByOverriders;
 import org.jetbrains.annotations.Nullable;
@@ -600,13 +599,25 @@ public abstract class RenderSectionManager {
     }
 
     private void updateTranslucencyInfo(RenderSection render, Map<TerrainRenderPass, BuiltSectionMeshParts> meshes) {
-        Map<TerrainRenderPass, TranslucentQuadAnalyzer.SortState> sortStates = new Reference2ObjectArrayMap<>();
+        Map<TerrainRenderPass, SortState.Resortable> sortStates = new Reference2ObjectArrayMap<>();
+        int highestIndex = RenderSection.NO_TRANSLUCENT_GEOMETRY;
+
         for(var entry : meshes.entrySet()) {
-            if(entry.getKey().isSorted()) {
-                sortStates.put(entry.getKey(), Objects.requireNonNull(entry.getValue().sortState()).compactForStorage());
+            if(!entry.getKey().isSorted()) {
+                continue;
+            }
+
+            var state = Objects.requireNonNull(entry.getValue().sortState());
+
+            highestIndex = Math.max(highestIndex, state.debugIndex());
+
+            // Only resortable states survive compaction; everything else is already in its final order.
+            if(state.compactForStorage() instanceof SortState.Resortable resortable) {
+                sortStates.put(entry.getKey(), resortable);
             }
         }
-        render.setTranslucencySortStates(sortStates.isEmpty() ? Collections.emptyMap() : sortStates);
+
+        render.setTranslucencySortStates(sortStates.isEmpty() ? Collections.emptyMap() : sortStates, highestIndex);
     }
 
     // Section MetadataSink: mirrors a section's packed metadata into the graph-search lattice on every
@@ -963,46 +974,6 @@ public abstract class RenderSectionManager {
 
     public Collection<RenderSection> getAllRenderSections() {
         return Collections.unmodifiableCollection(this.sectionByPosition.values());
-    }
-
-    private Collection<String> getSortingStrings() {
-        List<String> list = new ArrayList<>();
-
-        int[] sectionCounts = new int[TranslucentQuadAnalyzer.Level.VALUES.length];
-
-        for (Iterator<ChunkRenderList> it = this.getCurrentRenderListManager().getRenderLists().iterator(); it.hasNext(); ) {
-            var renderList = it.next();
-            var region = renderList.getRegion();
-            var listIter = renderList.sectionsWithGeometryIterator();
-            if(listIter != null) {
-                while(listIter.hasNext()) {
-                    RenderSection section = region.getSection(listIter.nextByteAsInt());
-                    // Do not count sections without translucent data
-                    if(section == null || section.getTranslucencySortStates().isEmpty()) {
-                        continue;
-                    }
-
-                    sectionCounts[section.getHighestSortingLevel().ordinal()]++;
-                }
-            }
-        }
-
-        StringBuilder sb = new StringBuilder();
-        sb.append("Sorting: ");
-        TranslucentQuadAnalyzer.Level[] values = TranslucentQuadAnalyzer.Level.VALUES;
-        for (int i = 0; i < values.length; i++) {
-            TranslucentQuadAnalyzer.Level level = values[i];
-            sb.append(level.name());
-            sb.append('=');
-            sb.append(sectionCounts[level.ordinal()]);
-            if((i + 1) < values.length) {
-                sb.append(", ");
-            }
-        }
-
-        list.add(sb.toString());
-
-        return list;
     }
 
     private Object2LongMap<TerrainRenderPass> computeRenderPassTimingsMap() {
