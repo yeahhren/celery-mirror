@@ -1,6 +1,6 @@
 package org.embeddedt.embeddium.impl.render.chunk.sorting;
 
-public sealed interface SortState permits SortState.None, SortState.Static, SortState.Resortable {
+public sealed interface SortState {
     SortState NONE = new None();
 
     /** Variant names for the debug overlay, indexed by {@link #debugIndex()} and ordered by sorting cost */
@@ -39,7 +39,7 @@ public sealed interface SortState permits SortState.None, SortState.Static, Sort
 
         @Override
         public SortState compactForStorage() {
-            return this;
+            return NONE;
         }
     }
 

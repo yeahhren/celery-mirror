@@ -122,4 +122,10 @@ public record QuadSet(int count, float[] centers, float[] bounds, float[] normal
             return nx * (nx >= 0 ? maxX : minX) + ny * (ny >= 0 ? maxY : minY) + nz * (nz >= 0 ? maxZ : minZ);
         }
     }
+
+    /** if p must be drawn before q */
+    public boolean isSeenThrough(int p, int q) {
+        return !isCoplanar(p, q) && minDot(p, normalX(q), normalY(q), normalZ(q)) < dots[q] - EPSILON
+                && maxDot(q, normalX(p), normalY(p), normalZ(p)) > dots[p] + EPSILON;
+    }
 }

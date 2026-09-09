@@ -116,19 +116,17 @@ public final class TranslucentSorter {
             return SortState.NONE;
         }
 
-        float[] normals = quads.normals();
-        int referenceOffset = reference * 3;
-        float nx = normals[referenceOffset], ny = normals[referenceOffset + 1], nz = normals[referenceOffset + 2];
+        float nx = quads.normalX(reference), ny = quads.normalY(reference), nz = quads.normalZ(reference);
 
         BitSet flipped = new BitSet(quadCount);
+        boolean allParallel = true;
 
         for (int quadIdx = 0; quadIdx < quadCount; quadIdx++) {
-            int normalOffset = quadIdx * 3;
-            float dot = nx * normals[normalOffset] + ny * normals[normalOffset + 1] + nz * normals[normalOffset + 2];
+            float dot = quads.normalDot(quadIdx, reference);
 
             if (Math.abs(dot) < PARALLEL_THRESHOLD) {
-                // distinct normals, so which quad is in front depends on where the camera is
-                return new SortState.Dynamic(quads.centers());
+                allParallel = false;
+                break;
             }
 
             if (dot < 0) {
@@ -137,8 +135,20 @@ public final class TranslucentSorter {
             }
         }
 
-        // parallel but spread over several planes: the order cannot change, so sort once and keep only the result
-        return new SortState.Static(sortNormalRelative(quads.centers(), quadCount, nx, ny, nz, flipped));
+        if (allParallel) {
+            // parallel but spread over several planes: the order cannot change, so sort once and keep only the result
+            return new SortState.Static(sortNormalRelative(quads.centers(), quadCount, nx, ny, nz, flipped));
+        }
+
+        if (quadCount <= MAX_TOPO_QUADS) {
+            int[] order = topologicalOrder(quads);
+
+            if (order != null) {
+                return new SortState.Static(order);
+            }
+        }
+
+        return new SortState.Dynamic(quads.centers());
     }
 
     /**
@@ -200,5 +210,12 @@ public final class TranslucentSorter {
         }
 
         return true;
+    }
+
+    public static final int MAX_TOPO_QUADS = 2048;
+
+    /** returns null if the relation has a cycle */
+    public static int @Nullable [] topologicalOrder(QuadSet quads) {
+        return null;
     }
 }
