@@ -174,25 +174,10 @@ public final class TranslucentSorter {
      * through the others.
      */
     private static boolean allOutwardOnBoundingBox(QuadSet quads) {
-        float[] bounds = quads.bounds();
-        int quadCount = quads.count();
+        QuadSet.Bounds box = quads.union();
 
-        float[] boxMin = { bounds[0], bounds[1], bounds[2] };
-        float[] boxMax = { bounds[3], bounds[4], bounds[5] };
-
-        for (int quadIdx = 1; quadIdx < quadCount; quadIdx++) {
-            int boundsOffset = quadIdx * 6;
-
-            for (int axis = 0; axis < 3; axis++) {
-                boxMin[axis] = Math.min(boxMin[axis], bounds[boundsOffset + axis]);
-                boxMax[axis] = Math.max(boxMax[axis], bounds[boundsOffset + 3 + axis]);
-            }
-        }
-
-        byte[] facings = quads.facings();
-
-        for (int quadIdx = 0; quadIdx < quadCount; quadIdx++) {
-            ModelQuadFacing facing = ModelQuadFacing.VALUES[facings[quadIdx]];
+        for (int quadIdx = 0; quadIdx < quads.count(); quadIdx++) {
+            ModelQuadFacing facing = quads.facing(quadIdx);
 
             if (!facing.isDirection()) {
                 // A slanted or degenerate quad is not flat on any face of the box
@@ -205,11 +190,11 @@ public final class TranslucentSorter {
             float quadMin = quads.minDot(quadIdx, nx, ny, nz);
             float quadMax = quads.maxDot(quadIdx, nx, ny, nz);
 
-            int axis = facing.getAxis().ordinal();
-            boolean positive = facing.getAxis().getFacing(true) == facing;
-            float boxFar = positive ? boxMax[axis] : -boxMin[axis];
+            if (Math.abs(quadMax - quadMin) > QuadSet.EPSILON) {
+                return false;
+            }
 
-            if (Math.abs(quadMax - quadMin) > QuadSet.EPSILON || Math.abs(quadMax - boxFar) > QuadSet.EPSILON) {
+            if (Math.abs(quadMax - box.maxDot(nx, ny, nz)) > QuadSet.EPSILON) {
                 return false;
             }
         }
