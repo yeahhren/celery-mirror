@@ -4,7 +4,7 @@ public sealed interface SortState {
     SortState NONE = new None();
 
     /** Variant names for the debug overlay, indexed by {@link #debugIndex()} and ordered by sorting cost */
-    String[] DEBUG_NAMES = { "NONE", "STATIC", "DYNAMIC" };
+    String[] DEBUG_NAMES = { "NONE", "STATIC", "TREE", "DYNAMIC" };
 
     /** Position in {@link #DEBUG_NAMES}, doubling as the cost ranking used to pick a section's highest variant */
     int debugIndex();
@@ -18,7 +18,7 @@ public sealed interface SortState {
     }
 
     /** A state whose order depends on the camera, and so survives compaction to be re-sorted on every move */
-    sealed interface Resortable extends SortState permits Dynamic {
+    sealed interface Resortable extends SortState permits Dynamic, PartitionTree {
         @Override
         default Resortable compactForStorage() {
             return this;
@@ -66,7 +66,7 @@ public sealed interface SortState {
     record Dynamic(float[] centers) implements Resortable {
         @Override
         public int debugIndex() {
-            return 2;
+            return 3;
         }
 
         @Override

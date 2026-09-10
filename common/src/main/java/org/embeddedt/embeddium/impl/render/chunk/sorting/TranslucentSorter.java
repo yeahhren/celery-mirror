@@ -80,6 +80,10 @@ public final class TranslucentSorter {
             return sortByDistance(dynamic.centers(), dynamic.quadCount(), camX, camY, camZ);
         }
 
+        if (state instanceof PartitionTree tree) {
+            return tree.order(camX, camY, camZ);
+        }
+
         return null;
     }
 
@@ -149,6 +153,9 @@ public final class TranslucentSorter {
                 return new SortState.Static(order);
             }
         }
+
+        PartitionTree tree = PartitionTree.build(quads);
+        if (tree != null) return tree;
 
         return new SortState.Dynamic(quads.centers());
     }

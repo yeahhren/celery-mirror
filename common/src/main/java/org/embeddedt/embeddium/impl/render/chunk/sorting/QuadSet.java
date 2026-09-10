@@ -128,4 +128,12 @@ public record QuadSet(int count, float[] centers, float[] bounds, float[] normal
         return !isCoplanar(p, q) && minDot(p, normalX(q), normalY(q), normalZ(q)) < dots[q] - EPSILON
                 && maxDot(q, normalX(p), normalY(p), normalZ(p)) > dots[p] + EPSILON;
     }
+
+    public float boundsMin(int quad, int axis) {
+        return bounds[quad * 6 + axis];
+    }
+
+    public float boundsMax(int quad, int axis) {
+        return bounds[quad * 6 + 3 + axis];
+    }
 }
