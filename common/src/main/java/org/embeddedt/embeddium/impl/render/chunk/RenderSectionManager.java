@@ -300,29 +300,42 @@ public abstract class RenderSectionManager {
                     continue;
                 }
 
-                double dx = cameraPosition.x - section.lastCameraX;
-                double dy = cameraPosition.y - section.lastCameraY;
-                double dz = cameraPosition.z - section.lastCameraZ;
-                double camDelta = (dx * dx) + (dy * dy) + (dz * dz);
+                if (section.isTreeSorted()) {
+                    boolean crossed = section.crossesAnyCutPlane(
+                            section.lastCameraX - section.getOriginX(), section.lastCameraY - section.getOriginY(), section.lastCameraZ - section.getOriginZ(),
+                            cameraPosition.x - section.getOriginX(), cameraPosition.y - section.getOriginY(), cameraPosition.z - section.getOriginZ()
+                    );
 
-                if (camDelta < 1) {
-                    // Didn't move enough, ignore
-                    continue;
+                    if (!crossed) {
+                        continue;
+                    }
+                } else {
+                    double dx = cameraPosition.x - section.lastCameraX;
+                    double dy = cameraPosition.y - section.lastCameraY;
+                    double dz = cameraPosition.z - section.lastCameraZ;
+                    double camDelta = (dx * dx) + (dy * dy) + (dz * dz);
+
+                    if (camDelta < 1) {
+                        // Didn't move enough, ignore
+                        continue;
+                    }
+
+                    boolean cameraChangedSection = camSectionX != PositionUtil.posToSectionCoord(section.lastCameraX) ||
+                            camSectionY != PositionUtil.posToSectionCoord(section.lastCameraY) ||
+                            camSectionZ != PositionUtil.posToSectionCoord(section.lastCameraZ);
+
+                    if (!cameraChangedSection && !section.isAlignedWithSectionOnGrid(camSectionX, camSectionY, camSectionZ)) {
+                        continue;
+                    }
                 }
 
-                boolean cameraChangedSection = camSectionX != PositionUtil.posToSectionCoord(section.lastCameraX) ||
-                        camSectionY != PositionUtil.posToSectionCoord(section.lastCameraY) ||
-                        camSectionZ != PositionUtil.posToSectionCoord(section.lastCameraZ);
+                section.setPendingUpdate(update);
+                // Inject it into the appropriate list
+                rebuildLists.get(update).add(section);
 
-                if (cameraChangedSection || section.isAlignedWithSectionOnGrid(camSectionX, camSectionY, camSectionZ)) {
-                    section.setPendingUpdate(update);
-                    // Inject it into the appropriate list
-                    rebuildLists.get(update).add(section);
-
-                    section.lastCameraX = cameraPosition.x;
-                    section.lastCameraY = cameraPosition.y;
-                    section.lastCameraZ = cameraPosition.z;
-                }
+                section.lastCameraX = cameraPosition.x;
+                section.lastCameraY = cameraPosition.y;
+                section.lastCameraZ = cameraPosition.z;
             }
         }
     }
@@ -618,6 +631,10 @@ public abstract class RenderSectionManager {
         }
 
         render.setTranslucencySortStates(sortStates.isEmpty() ? Collections.emptyMap() : sortStates, highestIndex);
+
+        render.lastCameraX = this.cameraPosition.x;
+        render.lastCameraY = this.cameraPosition.y;
+        render.lastCameraZ = this.cameraPosition.z;
     }
 
     // Section MetadataSink: mirrors a section's packed metadata into the graph-search lattice on every
@@ -1024,11 +1041,13 @@ public abstract class RenderSectionManager {
 
         var rebuildLists = this.getCurrentRenderListManager().getRebuildLists();
 
-        list.add(String.format("Chunk Queues: U=%02d (P0=%03d | P1=%03d | P2=%03d)",
+        list.add(String.format("Chunk Queues: U=%02d (P0=%03d | P1=%03d | P2=%03d) S=%03d/%03d",
                 this.buildResults.size(),
                 rebuildLists.getUpdateCount(ChunkUpdateType.IMPORTANT_REBUILD),
                 rebuildLists.getUpdateCount(ChunkUpdateType.REBUILD),
-                rebuildLists.getUpdateCount(ChunkUpdateType.INITIAL_BUILD)
+                rebuildLists.getUpdateCount(ChunkUpdateType.INITIAL_BUILD),
+                rebuildLists.getUpdateCount(ChunkUpdateType.IMPORTANT_SORT),
+                rebuildLists.getUpdateCount(ChunkUpdateType.SORT)
         ));
 
         var debugStats = renderListManager.getDebugStatistics();

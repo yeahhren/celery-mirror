@@ -237,6 +237,22 @@ public final class PartitionTree implements SortState.Resortable {
         return pos + quads.length;
     }
 
+    public boolean crossesCutPlane(double lastX, double lastY, double lastZ, double camX, double camY, double camZ) {
+        return crossesOnAxis(0, lastX, camX) || crossesOnAxis(1, lastY, camY) || crossesOnAxis(2, lastZ, camZ);
+    }
+
+    private boolean crossesOnAxis(int axis, double from, double to) {
+        double lo = Math.min(from, to), hi = Math.max(from, to);
+
+        for (float cut : cutPlanes[axis]) {
+            if (cut > lo && cut <= hi) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     @Override
     public int debugIndex() {
         return 2;

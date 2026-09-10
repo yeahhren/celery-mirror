@@ -8,6 +8,7 @@ import org.embeddedt.embeddium.impl.render.chunk.occlusion.VisibilityEncoding;
 import org.embeddedt.embeddium.impl.render.chunk.region.RenderRegion;
 import org.embeddedt.embeddium.impl.render.chunk.terrain.TerrainRenderPass;
 import org.embeddedt.embeddium.impl.util.task.CancellationToken;
+import org.embeddedt.embeddium.impl.render.chunk.sorting.PartitionTree;
 import org.embeddedt.embeddium.impl.render.chunk.sorting.SortState;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -72,6 +73,9 @@ public class RenderSection extends AbstractSection {
     @Getter
     @Setter
     private boolean needsDynamicTranslucencySorting;
+
+    @Getter
+    private boolean treeSorted;
 
     // Pending Update State
 
@@ -194,6 +198,16 @@ public class RenderSection extends AbstractSection {
         this.translucencySortStates = Map.copyOf(sortStates);
         this.highestSortingIndex = highestSortingIndex;
         this.needsDynamicTranslucencySorting = !sortStates.isEmpty();
+        this.treeSorted = !sortStates.isEmpty() && sortStates.values().stream().allMatch(state -> state instanceof PartitionTree);
+    }
+
+    public boolean crossesAnyCutPlane(double lastX, double lastY, double lastZ, double camX, double camY, double camZ) {
+        for (SortState.Resortable state : this.translucencySortStates.values()) {
+            if (((PartitionTree) state).crossesCutPlane(lastX, lastY, lastZ, camX, camY, camZ)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public @Nullable CancellationToken getBuildCancellationToken() {
