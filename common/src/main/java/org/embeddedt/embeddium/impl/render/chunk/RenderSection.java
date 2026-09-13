@@ -70,12 +70,15 @@ public class RenderSection extends AbstractSection {
     @Getter
     private int highestSortingIndex = NO_TRANSLUCENT_GEOMETRY;
 
-    @Getter
-    @Setter
-    private boolean needsDynamicTranslucencySorting;
+    public enum SortMode {
+        NONE,
+        TREE,
+        DYNAMIC
+    }
 
     @Getter
-    private boolean treeSorted;
+    @NotNull
+    private SortMode sortMode = SortMode.NONE;
 
     // Pending Update State
 
@@ -154,7 +157,13 @@ public class RenderSection extends AbstractSection {
     }
 
     public void updateCachedContextDataFlags() {
-        int flags = this.contextData != null ? this.contextData.getVisualBitmaskForSection() : 0;
+        int flags = 0;
+        if (this.contextData != null) {
+            flags = this.contextData.getVisualBitmaskForSection();
+            if (this.sortMode == SortMode.DYNAMIC) {
+                flags |= 1 << RenderVisualsService.NEEDS_DYNAMIC_SORT;
+            }
+        }
         long visibilityData = this.contextData != null ? this.contextData.visibilityData : VisibilityEncoding.NULL;
         boolean hasOccluderData = this.contextData != null && this.contextData.occluderBoxes != null;
 
@@ -197,8 +206,23 @@ public class RenderSection extends AbstractSection {
     public void setTranslucencySortStates(@NotNull Map<TerrainRenderPass, SortState.Resortable> sortStates, int highestSortingIndex) {
         this.translucencySortStates = Map.copyOf(sortStates);
         this.highestSortingIndex = highestSortingIndex;
-        this.needsDynamicTranslucencySorting = !sortStates.isEmpty();
-        this.treeSorted = !sortStates.isEmpty() && sortStates.values().stream().allMatch(state -> state instanceof PartitionTree);
+        if (sortStates.isEmpty()) {
+            this.sortMode = SortMode.NONE;
+        } else if (sortStates.values().stream().allMatch(state -> state instanceof PartitionTree)) {
+            this.sortMode = SortMode.TREE;
+        } else {
+            this.sortMode = SortMode.DYNAMIC;
+        }
+        this.updateCachedContextDataFlags();
+    }
+
+    public void clearTranslucencySortStates() {
+        this.translucencySortStates = Collections.emptyMap();
+        this.sortMode = SortMode.NONE;
+    }
+
+    public boolean isTreeSorted() {
+        return this.sortMode == SortMode.TREE;
     }
 
     public @Nullable CancellationToken getBuildCancellationToken() {

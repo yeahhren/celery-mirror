@@ -297,7 +297,7 @@ public abstract class RenderSectionManager {
             if (!region.hasSectionsInPass(translucentPass)) {
                 continue;
             }
-            ByteIterator sectionIterator = entry.sectionsWithGeometryIterator();
+            ByteIterator sectionIterator = entry.sectionsNeedingDynamicSortIterator();
             if (sectionIterator == null) {
                 continue;
             }
@@ -305,7 +305,7 @@ public abstract class RenderSectionManager {
                 var section = region.getSection(sectionIterator.nextByteAsInt());
 
                 // tree-sorted sections are retriggered by scheduleTreeSortedUpdates() instead
-                if (section == null || !section.isNeedsDynamicTranslucencySorting() || section.isTreeSorted()) {
+                if (section == null || section.getSortMode() != RenderSection.SortMode.DYNAMIC) {
                     continue;
                 }
 
@@ -789,7 +789,7 @@ public abstract class RenderSectionManager {
 
                 if (!type.isSort()) {
                     // Prevent further sorts from being performed on this section
-                    section.setNeedsDynamicTranslucencySorting(false);
+                    section.clearTranslucencySortStates();
                 }
             } else {
                 var result = new ChunkJobResult.Success<>(new ChunkBuildOutput(section, RenderSection.EMPTY_DATA, Reference2ReferenceMaps.emptyMap(), frame), -1);
@@ -806,7 +806,7 @@ public abstract class RenderSectionManager {
     protected abstract @Nullable ChunkBuilderTask<ChunkBuildOutput> createRebuildTask(RenderSection render, int frame);
 
     public ChunkBuilderSortTask createSortTask(RenderSection render, int frame) {
-        if(!render.isNeedsDynamicTranslucencySorting())
+        if(render.getTranslucencySortStates().isEmpty())
             return null;
         return new ChunkBuilderSortTask(render, (float)cameraPosition.x, (float)cameraPosition.y, (float)cameraPosition.z, frame, render.getTranslucencySortStates(), this.renderPassConfiguration);
     }
