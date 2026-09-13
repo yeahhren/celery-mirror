@@ -201,15 +201,6 @@ public class RenderSection extends AbstractSection {
         this.treeSorted = !sortStates.isEmpty() && sortStates.values().stream().allMatch(state -> state instanceof PartitionTree);
     }
 
-    public boolean crossesAnyCutPlane(double lastX, double lastY, double lastZ, double camX, double camY, double camZ) {
-        for (SortState.Resortable state : this.translucencySortStates.values()) {
-            if (((PartitionTree) state).crossesCutPlane(lastX, lastY, lastZ, camX, camY, camZ)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     public @Nullable CancellationToken getBuildCancellationToken() {
         return this.buildCancellationToken;
     }

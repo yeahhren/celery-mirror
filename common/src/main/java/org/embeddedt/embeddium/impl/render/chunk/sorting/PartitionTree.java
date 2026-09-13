@@ -6,6 +6,8 @@ import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntArrays;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Collection;
+
 public final class PartitionTree implements SortState.Resortable {
 
     private final Node root;
@@ -32,6 +34,24 @@ public final class PartitionTree implements SortState.Resortable {
             cutPlanes[a] = sortAndDedup(cuts[a]);
         }
         return new PartitionTree(root, quads.count(), cutPlanes);
+    }
+
+    public static float[][] mergeCutPlanes(Collection<PartitionTree> trees) {
+        FloatArrayList[] merged = { new FloatArrayList(), new FloatArrayList(), new FloatArrayList() };
+
+        for (PartitionTree tree : trees) {
+            for (int axis = 0; axis < 3; axis++) {
+                for (float cut : tree.cutPlanes(axis)) {
+                    merged[axis].add(cut);
+                }
+            }
+        }
+
+        float[][] result = new float[3][];
+        for (int axis = 0; axis < 3; axis++) {
+            result[axis] = sortAndDedup(merged[axis]);
+        }
+        return result;
     }
 
     private static float[] sortAndDedup(FloatArrayList floats) {
