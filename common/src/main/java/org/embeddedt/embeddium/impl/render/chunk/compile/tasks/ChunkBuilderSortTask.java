@@ -14,12 +14,12 @@ import java.util.Map;
 
 public class ChunkBuilderSortTask extends ChunkBuilderTask<ChunkSortOutput> {
     private final RenderSection render;
-    private final float cameraX, cameraY, cameraZ;
+    private final double cameraX, cameraY, cameraZ;
     private final int frame;
     private final Map<TerrainRenderPass, SortState.Resortable> translucentMeshes;
     private final RenderPassConfiguration<?> renderPassConfiguration;
 
-    public ChunkBuilderSortTask(RenderSection render, float cameraX, float cameraY, float cameraZ, int frame, Map<TerrainRenderPass, SortState.Resortable> translucentMeshes, RenderPassConfiguration<?> renderPassConfiguration) {
+    public ChunkBuilderSortTask(RenderSection render, double cameraX, double cameraY, double cameraZ, int frame, Map<TerrainRenderPass, SortState.Resortable> translucentMeshes, RenderPassConfiguration<?> renderPassConfiguration) {
         this.render = render;
         this.cameraX = cameraX;
         this.cameraY = cameraY;
@@ -36,7 +36,7 @@ public class ChunkBuilderSortTask extends ChunkBuilderTask<ChunkSortOutput> {
             var sortInfo = entry.getValue();
             var primitiveType = this.renderPassConfiguration.getPrimitiveTypeForPass(entry.getKey());
             var newIndexBuffer = new NativeBuffer(primitiveType.getIndexBufferSize(sortInfo.quadCount()));
-            primitiveType.generateSortedIndexBuffer(newIndexBuffer.getDirectBuffer(), sortInfo.quadCount(), sortInfo, cameraX - this.render.getOriginX(), cameraY - this.render.getOriginY(), cameraZ - this.render.getOriginZ());
+            primitiveType.generateSortedIndexBuffer(newIndexBuffer.getDirectBuffer(), sortInfo.quadCount(), sortInfo, (float) (cameraX - this.render.getOriginX()), (float) (cameraY - this.render.getOriginY()), (float) (cameraZ - this.render.getOriginZ()));
             meshes.put(entry.getKey(), new ChunkSortOutput.SortedMesh(
                     newIndexBuffer
             ));
