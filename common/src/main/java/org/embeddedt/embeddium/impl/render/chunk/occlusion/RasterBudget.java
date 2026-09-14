@@ -11,6 +11,11 @@ package org.embeddedt.embeddium.impl.render.chunk.occlusion;
  *
  * <p>Limiting by distance rather than by count matters: the search runs roughly front to back, so everything
  * inside the limit is drawn before anything it could hide, and the yield measured there is representative.
+ *
+ * <p>Representative of the inside, that is: an occluder beyond the limit is never drawn, so whatever it hides is
+ * never seen to be hidden, and a cliff a few chunks off would hold the limit at the floor for as long as the
+ * camera stood there. So every {@link #PROBE_PERIOD} frames one frame runs unbudgeted, and when that pass yields
+ * enough to pay for itself the limit jumps straight to it.
  */
 public final class RasterBudget {
     /** Smallest squared chunk distance the limit can take. */
@@ -25,6 +30,9 @@ public final class RasterBudget {
     /** The first this many far sections are tested regardless of the limit, so enclosed spaces get a full pass. */
     public static final int CHEAP_PASS = 32;
 
+    /** Every this many frames one runs unbudgeted, to find occlusion the limit cannot reach. */
+    public static final int PROBE_PERIOD = 64;
+
     private static final int EMA_SHIFT = 2;
     private static final int Q = 16;
 
@@ -34,11 +42,16 @@ public final class RasterBudget {
     private int yieldEma;
     private int ceiling = UNBOUNDED;
 
+    private int frameLimit = FLOOR;
+
     /** Nothing beyond this is tested this frame; twice the limit's distance, or unbounded on a full pass. */
     private int testable = UNBOUNDED;
 
     /** Non-zero holds the limit fixed; for benchmarks. */
     private int pinned;
+
+    private int frames;
+    private boolean probing;
 
     private int farReached;
     private int farthest;
@@ -48,8 +61,10 @@ public final class RasterBudget {
     /** @param ceiling squared chunk distance no reachable section exceeds */
     public void beginFrame(int ceiling) {
         this.ceiling = Math.max(FLOOR, ceiling);
-        int limit = this.limit();
-        this.testable = limit >= this.ceiling ? UNBOUNDED : Math.min(this.ceiling, saturatingDouble(saturatingDouble(limit)));
+        this.probing = this.pinned == 0 && this.limit < this.ceiling && ++this.frames % PROBE_PERIOD == 0;
+        this.frameLimit = this.probing ? UNBOUNDED : this.limit();
+        this.testable = this.frameLimit >= this.ceiling ? UNBOUNDED
+                : Math.min(this.ceiling, saturatingDouble(saturatingDouble(this.frameLimit)));
         this.farReached = 0;
         this.farthest = 0;
         this.tested = 0;
@@ -64,7 +79,7 @@ public final class RasterBudget {
             this.farthest = squaredChunkDist;
         }
 
-        if (squaredChunkDist > this.testable || (squaredChunkDist > this.limit() && this.farReached > CHEAP_PASS)) {
+        if (squaredChunkDist > this.testable || (squaredChunkDist > this.frameLimit && this.farReached > CHEAP_PASS)) {
             return false;
         }
 
@@ -77,12 +92,22 @@ public final class RasterBudget {
     }
 
     public void endFrame() {
-        if (this.tested >= MIN_SAMPLE) {
-            int yield = (int) (((long) this.culled << Q) / this.tested);
-            this.yieldEma += (yield - this.yieldEma) >> EMA_SHIFT;
+        if (this.tested < MIN_SAMPLE) return;
+
+        int yield = (int) (((long) this.culled << Q) / this.tested);
+
+        if (this.probing) {
+            if (yield >= HIGH_YIELD) {
+                this.limit = this.ceiling;
+                this.yieldEma = yield;
+            }
+
+            return;
         }
 
-        if (this.pinned != 0 || this.tested < MIN_SAMPLE) {
+        this.yieldEma += (yield - this.yieldEma) >> EMA_SHIFT;
+
+        if (this.pinned != 0) {
             return;
         }
 
@@ -139,10 +164,14 @@ public final class RasterBudget {
         return this.tested == this.farReached;
     }
 
+    public boolean wasProbe() {
+        return this.probing;
+    }
+
     @Override
     public String toString() {
-        return String.format("limit=%s yield=%.1f%% far=%d farthest=%d tested=%d culled=%d",
-                this.limit() == UNBOUNDED ? "max" : Integer.toString(this.limit()),
+        return String.format("limit=%s%s yield=%.1f%% far=%d farthest=%d tested=%d culled=%d",
+                this.limit() == UNBOUNDED ? "max" : Integer.toString(this.limit()), this.probing ? " (probe)" : "",
                 this.yield() * 100.0f, this.farReached, this.farthest, this.tested, this.culled);
     }
 

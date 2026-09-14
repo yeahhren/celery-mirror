@@ -27,8 +27,7 @@ class RasterBudgetTest {
         int admitted = 0;
 
         for (int i = 0; i < far; i++) {
-            int squaredDist = RasterOccluder.NEAR_SQUARED_CHUNK_DIST + 1
-                    + (int) ((long) i * (farthest - RasterOccluder.NEAR_SQUARED_CHUNK_DIST - 1) / Math.max(1, far - 1));
+            int squaredDist = spread(i, far, farthest);
 
             if (budget.shouldTest(squaredDist)) {
                 admitted++;
@@ -39,6 +38,27 @@ class RasterBudgetTest {
         }
 
         budget.endFrame();
+    }
+
+    /** A frame where every admitted test beyond {@code hiddenPast} culls and none nearer does: a cliff at that distance. */
+    private static void frameHiddenBeyond(RasterBudget budget, int far, int hiddenPast) {
+        budget.beginFrame(CEILING);
+
+        for (int i = 0; i < far; i++) {
+            int squaredDist = spread(i, far, FARTHEST);
+
+            if (budget.shouldTest(squaredDist) && squaredDist > hiddenPast) {
+                budget.recordCulled();
+            }
+        }
+
+        budget.endFrame();
+    }
+
+    /** The {@code i}th of {@code far} squared distances spread evenly from just past the near range to {@code farthest}. */
+    private static int spread(int i, int far, int farthest) {
+        return RasterOccluder.NEAR_SQUARED_CHUNK_DIST + 1
+                + (int) ((long) i * (farthest - RasterOccluder.NEAR_SQUARED_CHUNK_DIST - 1) / Math.max(1, far - 1));
     }
 
     @Test
@@ -175,7 +195,7 @@ class RasterBudgetTest {
     }
 
     @Test
-    void pinnedLimitNeverMoves() {
+    void pinnedLimitNeverMovesAndNeverProbes() {
         var budget = new RasterBudget();
         budget.pin(RasterBudget.UNBOUNDED);
 
@@ -186,10 +206,59 @@ class RasterBudgetTest {
 
         budget.pin(RasterBudget.FLOOR);
 
-        for (int i = 0; i < 20; i++) {
+        for (int i = 0; i < RasterBudget.PROBE_PERIOD + 2; i++) {
             frame(budget, 4000, 1.0);
             assertEquals(RasterBudget.FLOOR, budget.limit());
             assertFalse(budget.wasFullPass());
+            assertFalse(budget.wasProbe());
         }
+    }
+
+    @Test
+    void probeFindsOcclusionBeyondTheFloorsReach() {
+        var budget = new RasterBudget();
+        // hidden only past twice the floor's distance, which is as far as the floor ever tests
+        int hiddenPast = RasterBudget.FLOOR * 4;
+
+        for (int i = 1; i < RasterBudget.PROBE_PERIOD; i++) {
+            frameHiddenBeyond(budget, 4000, hiddenPast);
+            assertEquals(RasterBudget.FLOOR, budget.limit(), "frame " + i);
+            assertFalse(budget.wasProbe());
+        }
+
+        frameHiddenBeyond(budget, 4000, hiddenPast);
+        assertTrue(budget.wasProbe());
+        assertTrue(budget.wasFullPass());
+        assertEquals(CEILING, budget.limit(), "the probe should start a full pass at once");
+
+        // and the full pass measures the same yield, so it stays
+        for (int i = 0; i < 8; i++) {
+            frameHiddenBeyond(budget, 4000, hiddenPast);
+            assertFalse(budget.wasProbe());
+            assertTrue(budget.wasFullPass());
+            assertEquals(CEILING, budget.limit());
+        }
+    }
+
+    @Test
+    void probeThatFindsNothingChangesNothing() {
+        var budget = new RasterBudget();
+
+        for (int i = 1; i < RasterBudget.PROBE_PERIOD; i++) {
+            frame(budget, 4000, 0.03);
+        }
+
+        int limit = budget.limit();
+        float yield = budget.yield();
+
+        frame(budget, 4000, 0.03);
+        assertTrue(budget.wasProbe());
+        assertTrue(budget.wasFullPass());
+        assertEquals(limit, budget.limit());
+        assertEquals(yield, budget.yield(), "a probe's yield is not blended into the average");
+
+        frame(budget, 4000, 0.03);
+        assertFalse(budget.wasProbe());
+        assertFalse(budget.wasFullPass());
     }
 }

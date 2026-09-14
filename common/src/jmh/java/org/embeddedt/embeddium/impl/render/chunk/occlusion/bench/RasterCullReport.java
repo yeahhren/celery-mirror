@@ -1,6 +1,7 @@
 package org.embeddedt.embeddium.impl.render.chunk.occlusion.bench;
 
 import org.embeddedt.embeddium.impl.render.chunk.RenderSection;
+import org.embeddedt.embeddium.impl.render.chunk.occlusion.RasterBudget;
 import org.embeddedt.embeddium.impl.render.chunk.occlusion.SectionLattice;
 import org.embeddedt.embeddium.impl.render.viewport.Viewport;
 
@@ -8,8 +9,8 @@ public final class RasterCullReport {
     private static final int RENDER_DISTANCE = Integer.getInteger("report.renderDistance", 32);
     private static final float FOV = Float.parseFloat(System.getProperty("report.fov", "70"));
     private static final int YAW_STEPS = 8;
-    /** Frames the adaptive budget is given to settle before a placement is measured. */
-    private static final int WARM_FRAMES = 48;
+    /** Frames the adaptive budget is given to settle before a placement is measured; covers a probe. */
+    private static final int WARM_FRAMES = RasterBudget.PROBE_PERIOD + 32;
     private static final int TIMED_ROUNDS = 5;
     private static final WorldType[] WORLDS = worlds();
 
@@ -112,7 +113,7 @@ public final class RasterCullReport {
                 System.out.printf("%-8s  %-8s  %10d  %10d  %7.1f%%  %10d  %7.1f%%  %6s  %5.1f%%  %7.3f  %7.3f  %7.3f  %9d  %10s  %10s%n", world, placement.name(),
                         meanBaseline, meanOccluded, percentDelta(meanBaseline, meanOccluded),
                         meanBudgeted, percentDelta(meanBaseline, meanBudgeted),
-                        budget.wasFullPass() ? "full" : Integer.toString(budget.limit()), budget.yield() * 100.0f,
+                        describe(budget), budget.yield() * 100.0f,
                         nanos[0] / 1e6 / YAW_STEPS, nanos[1] / 1e6 / YAW_STEPS, nanos[2] / 1e6 / YAW_STEPS,
                         backtracks / YAW_STEPS, rasterLattice.rasterBufferSize(), budgetedLattice.rasterBufferSize());
             }
@@ -140,15 +141,21 @@ public final class RasterCullReport {
         return baseline == 0 ? 0.0 : ((value - baseline) * 100.0) / baseline;
     }
 
+    private static String describe(RasterBudget budget) {
+        return budget.wasProbe() ? "probe" : budget.wasFullPass() ? "full" : Integer.toString(budget.limit());
+    }
+
     /**
-     * Settles the controller on the placement with the least occlusion, then jumps to the one with the most and
-     * counts frames until the budget stops changing. This is the latency a player sees walking into a cave.
+     * Settles the controller, from the floor, on the placement with the least occlusion, then jumps to the one with
+     * the most and counts frames until the budget stops changing, over two probe periods. This is the latency a
+     * player sees walking into a cave. The trace lists each frame at which the budget's state changed.
      */
     private static void rampReport(WorldType world, SectionLattice lattice, float searchDistance, int numRegions, int frame) {
         Placement[] placements = placements();
         Placement from = placements[placements.length - 1];
         Placement to = placements[0];
         var budget = lattice.rasterBudget();
+        budget.copyFrom(new RasterBudget());
 
         for (int warm = 0; warm < WARM_FRAMES; warm++) {
             Viewport viewport = Cameras.viewport(8.5, from.y(), 8.5, (360.0f / YAW_STEPS) * (warm % YAW_STEPS),
@@ -161,15 +168,18 @@ public final class RasterCullReport {
         var trace = new StringBuilder();
         int settledAt = -1;
         int previous = startBudget;
+        String previousState = null;
 
-        for (int i = 0; i < WARM_FRAMES; i++) {
+        for (int i = 0; i < 2 * RasterBudget.PROBE_PERIOD; i++) {
             Viewport viewport = Cameras.viewport(8.5, to.y(), 8.5, (360.0f / YAW_STEPS) * (i % YAW_STEPS),
                     to.pitch(), RENDER_DISTANCE, FOV);
             lattice.ensureWindowCovers(viewport.getChunkCoord(), searchDistance);
             lattice.findVisible(new CountingVisitor(), viewport, searchDistance, numRegions, true, true, ++frame);
 
-            if (i < 16) {
-                trace.append(' ').append(budget.wasFullPass() ? "full" : Integer.toString(budget.limit()));
+            String state = describe(budget);
+
+            if (!state.equals(previousState)) {
+                trace.append(' ').append(i).append(':').append(state);
             }
 
             if (budget.limit() != previous) {
@@ -179,10 +189,11 @@ public final class RasterCullReport {
             }
 
             previous = budget.limit();
+            previousState = state;
         }
 
         System.out.printf("%-8s  ramp %s -> %s: limit %d -> %s, settled after %d frames, trace:%s%n", world, from.name(), to.name(),
-                startBudget, budget.wasFullPass() ? "full" : Integer.toString(budget.limit()), settledAt, trace);
+                startBudget, describe(budget), settledAt, trace);
     }
 
     /**
@@ -258,7 +269,7 @@ public final class RasterCullReport {
             }
 
             System.out.printf("%5d  %6s  %5.1f%%  %9d  %9d  %9d  %8.3f  %8.3f  %8.3f%n", i,
-                    budget.wasFullPass() ? "full" : Integer.toString(budget.limit()), budget.yield() * 100.0f,
+                    describe(budget), budget.yield() * 100.0f,
                     visible[0], visible[1], visible[2], ms[0], ms[1], ms[2]);
         }
 
