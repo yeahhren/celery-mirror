@@ -13,7 +13,7 @@ public final class TranslucentSorter {
      * How far along the shared normal the imaginary camera used by {@link #sortNormalRelative} sits. Any value
      * comfortably beyond the section is equivalent, since only the ordering of the projections matters.
      */
-    private static final int FAKE_STATIC_CAMERA_OFFSET = 1000;
+    static final int FAKE_STATIC_CAMERA_OFFSET = 1000;
 
     /**
      * How closely two normals must agree to be treated as parallel. Only +/-1 truly imply a shared normal, but
