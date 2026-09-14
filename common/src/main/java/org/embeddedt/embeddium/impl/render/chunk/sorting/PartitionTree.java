@@ -326,21 +326,32 @@ public final class PartitionTree implements SortState.Resortable {
         return cutPlanes[axis];
     }
 
-    public int @Nullable [] order(float camX, float camY, float camZ) {
-        int[] order = new int[quadCount];
-        write(root, camX, camY, camZ, order, 0);
-        return order;
+    /** Receives the quads of one leaf or one plane at a time, farthest first */
+    public interface Sink {
+        void accept(int[] quads);
     }
 
-    // returns the position just past the last quad written
-    private static int write(Node node, float camX, float camY, float camZ, int[] order, int pos) {
+    public int @Nullable [] order(float camX, float camY, float camZ) {
+        var sink = new ArraySink(new int[quadCount]);
+        order(camX, camY, camZ, sink);
+        return sink.order;
+    }
+
+    /** The draw order for the camera position, streamed so the caller can write it out without an array in between */
+    public void order(float camX, float camY, float camZ, Sink sink) {
+        write(root, camX, camY, camZ, sink);
+    }
+
+    private static void write(Node node, float camX, float camY, float camZ, Sink sink) {
         if (node instanceof Leaf leaf) {
-            System.arraycopy(leaf.quads, 0, order, pos, leaf.quads.length);
-            return pos + leaf.quads.length;
+            sink.accept(leaf.quads);
+            return;
         }
 
         if (node instanceof Fixed fixed) {
-            return write(fixed.rest, camX, camY, camZ, order, write(fixed.first, camX, camY, camZ, order, pos));
+            write(fixed.first, camX, camY, camZ, sink);
+            write(fixed.rest, camX, camY, camZ, sink);
+            return;
         }
 
         Split split = (Split) node;
@@ -356,23 +367,33 @@ public final class PartitionTree implements SortState.Resortable {
 
         // slabs below the camera's, farthest first, each followed by the plane above it
         for (int i = 0; i < slab; i++) {
-            pos = write(split.slabs[i], camX, camY, camZ, order, pos);
-            pos = writePlane(split.onPlane[i], order, pos);
+            write(split.slabs[i], camX, camY, camZ, sink);
+            sink.accept(split.onPlane[i]);
         }
 
         // slabs above the camera's, farthest first, each followed by the plane below it
         for (int i = split.slabs.length - 1; i > slab; i--) {
-            pos = write(split.slabs[i], camX, camY, camZ, order, pos);
-            pos = writePlane(split.onPlane[i - 1], order, pos);
+            write(split.slabs[i], camX, camY, camZ, sink);
+            sink.accept(split.onPlane[i - 1]);
         }
 
         // the camera's own slab is nearest, drawn last
-        return write(split.slabs[slab], camX, camY, camZ, order, pos);
+        write(split.slabs[slab], camX, camY, camZ, sink);
     }
 
-    private static int writePlane(int[] quads, int[] order, int pos) {
-        System.arraycopy(quads, 0, order, pos, quads.length);
-        return pos + quads.length;
+    private static final class ArraySink implements Sink {
+        private final int[] order;
+        private int pos;
+
+        private ArraySink(int[] order) {
+            this.order = order;
+        }
+
+        @Override
+        public void accept(int[] quads) {
+            System.arraycopy(quads, 0, order, pos, quads.length);
+            pos += quads.length;
+        }
     }
 
     public boolean crossesCutPlane(double lastX, double lastY, double lastZ, double camX, double camY, double camZ) {
