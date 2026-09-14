@@ -15,6 +15,8 @@ public enum WorldType {
     PLAINS,
     /** SURFACE heightmap over solid ground, no caves and no cutouts. Hills hide only what lies behind them. */
     HILLS,
+    /** PLAINS with a plateau beyond {@code VoxelWorld.CLIFF_RADIUS}. The cliff hides the plateau surface, from beyond the floor's reach. */
+    CLIFF,
     /** Stone to the top of the world with caves. Heavily occluded. */
     CAVES
 }

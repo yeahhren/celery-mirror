@@ -14,7 +14,7 @@ public final class RasterCullReport {
     private static final WorldType[] WORLDS = worlds();
 
     private static WorldType[] worlds() {
-        String list = System.getProperty("report.worlds", "PLAINS,HILLS,FLAT,SURFACE,CAVES");
+        String list = System.getProperty("report.worlds", "PLAINS,HILLS,CLIFF,FLAT,SURFACE,CAVES");
         return java.util.Arrays.stream(list.split(",")).map(String::trim).map(WorldType::valueOf).toArray(WorldType[]::new);
     }
 
