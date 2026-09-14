@@ -86,6 +86,11 @@ public final class PartitionTree implements SortState.Resortable {
             if (planes.length > 0) break;
         }
         if (planes.length == 0) {
+            // no free cut does not imply a cycle: a camera-independent order may still exist
+            int[] topological = group.length <= TranslucentSorter.MAX_TOPO_QUADS ? TranslucentSorter.topologicalOrder(quads, group) : null;
+            if (topological != null) {
+                return new Leaf(topological);
+            }
             return partitionIntersectors(quads, group, collectedCuts);
         }
 
