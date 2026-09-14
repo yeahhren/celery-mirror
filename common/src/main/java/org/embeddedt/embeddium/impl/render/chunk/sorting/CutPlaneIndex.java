@@ -23,6 +23,8 @@ public final class CutPlaneIndex<T> {
 
     private final ReferenceOpenHashSet<T> reported = new ReferenceOpenHashSet<>();
 
+    private int planeCount;
+
     public void put(T owner, float[][] cutsByAxis, int originX, int originY, int originZ) {
         remove(owner);
 
@@ -30,6 +32,8 @@ public final class CutPlaneIndex<T> {
             // a leaf's order can never change, so it's not worth indexing
             return;
         }
+
+        this.planeCount += cutsByAxis[0].length + cutsByAxis[1].length + cutsByAxis[2].length;
 
         int[] origin = { originX, originY, originZ };
         long[][] buckets = new long[3][];
@@ -65,6 +69,8 @@ public final class CutPlaneIndex<T> {
         if (registration == null) {
             return;
         }
+
+        this.planeCount -= registration.cuts[0].length + registration.cuts[1].length + registration.cuts[2].length;
 
         for (int axis = 0; axis < 3; axis++) {
             var map = this.bucketsByAxis[axis];
@@ -151,5 +157,9 @@ public final class CutPlaneIndex<T> {
 
     public int size() {
         return this.registrations.size();
+    }
+
+    public int planeCount() {
+        return this.planeCount;
     }
 }
