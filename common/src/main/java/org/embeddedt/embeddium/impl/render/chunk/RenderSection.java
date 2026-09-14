@@ -219,6 +219,7 @@ public class RenderSection extends AbstractSection {
     public void clearTranslucencySortStates() {
         this.translucencySortStates = Collections.emptyMap();
         this.sortMode = SortMode.NONE;
+        this.updateCachedContextDataFlags();
     }
 
     public boolean isTreeSorted() {
