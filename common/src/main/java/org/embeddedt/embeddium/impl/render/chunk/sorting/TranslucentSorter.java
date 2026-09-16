@@ -126,6 +126,8 @@ public final class TranslucentSorter {
         boolean allParallel = true;
 
         for (int quadIdx = 0; quadIdx < quadCount; quadIdx++) {
+            if (quads.isDegenerate(quadIdx)) continue;
+
             float dot = quads.normalDot(quadIdx, reference);
 
             if (Math.abs(dot) < PARALLEL_THRESHOLD) {
