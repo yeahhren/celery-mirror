@@ -705,15 +705,17 @@ public abstract class RenderSectionManager {
                     break;
                 }
             }
+
+            // any crossing up to now was just handled. Dynamic sections keep the submission camera so that
+            // scheduleTranslucencyUpdates still sees movement made during the build.
+            if (latestBuild) {
+                render.lastCameraX = this.cameraPosition.x;
+                render.lastCameraY = this.cameraPosition.y;
+                render.lastCameraZ = this.cameraPosition.z;
+            }
         } else {
             // a rebuild that is no longer tree-sorted must drop its stale planes
             this.cutPlaneIndex.remove(render);
-        }
-
-        if (latestBuild) {
-            render.lastCameraX = this.cameraPosition.x;
-            render.lastCameraY = this.cameraPosition.y;
-            render.lastCameraZ = this.cameraPosition.z;
         }
     }
 
