@@ -23,6 +23,15 @@ class RasterBudgetTest {
 
     /** As {@link #frame(RasterBudget, int, double)}, with the sections spread only out to {@code farthest}. */
     private static void frame(RasterBudget budget, int far, int farthest, double culledFraction) {
+        frame(budget, far, farthest, culledFraction, 1);
+    }
+
+    /** As {@link #frame(RasterBudget, int, double)}, where each cull also hides {@code removedPerCull - 1} sections behind it. */
+    private static void frame(RasterBudget budget, int far, double culledFraction, int removedPerCull) {
+        frame(budget, far, FARTHEST, culledFraction, removedPerCull);
+    }
+
+    private static void frame(RasterBudget budget, int far, int farthest, double culledFraction, int removedPerCull) {
         budget.beginFrame(CEILING);
         int admitted = 0;
 
@@ -37,7 +46,7 @@ class RasterBudgetTest {
             }
         }
 
-        budget.endFrame();
+        budget.endFrame(Math.max(0, far - budget.culled() * removedPerCull));
     }
 
     /** A frame where every admitted test beyond {@code hiddenPast} culls and none nearer does: a cliff at that distance. */
@@ -52,7 +61,7 @@ class RasterBudgetTest {
             }
         }
 
-        budget.endFrame();
+        budget.endFrame(far - budget.culled());
     }
 
     /** The {@code i}th of {@code far} squared distances spread evenly from just past the near range to {@code farthest}. */
@@ -187,7 +196,7 @@ class RasterBudgetTest {
             assertFalse(budget.shouldTest(RasterBudget.FLOOR * 4 + 1));
         }
         assertTrue(budget.shouldTest(RasterBudget.FLOOR * 4));
-        budget.endFrame();
+        budget.endFrame(0);
 
         budget.pin(RasterBudget.UNBOUNDED);
         budget.beginFrame(CEILING);
@@ -260,5 +269,51 @@ class RasterBudgetTest {
         frame(budget, 4000, 0.03);
         assertFalse(budget.wasProbe());
         assertFalse(budget.wasFullPass());
+    }
+
+    @Test
+    void probeFromTheFloorStartsAFullPassThatRemovesEnough() {
+        var budget = new RasterBudget();
+
+        // below the yield that doubles the limit, but each cull hides a cave system
+        for (int i = 1; i < RasterBudget.PROBE_PERIOD; i++) {
+            frame(budget, 4000, 0.1, 20);
+            assertEquals(RasterBudget.FLOOR, budget.limit(), "frame " + i);
+        }
+
+        frame(budget, 4000, 0.1, 20);
+        assertTrue(budget.wasProbe());
+        assertEquals(CEILING, budget.limit());
+    }
+
+    @Test
+    void probeIgnoresAHighYieldThatRemovesTooLittleForItsTests() {
+        var budget = new RasterBudget();
+        // gentle hills: the far quarter of what the probe tests culls, but each cull hides only itself
+        int hiddenPast = (FARTHEST * 3) / 4;
+
+        for (int i = 1; i < RasterBudget.PROBE_PERIOD; i++) {
+            frameHiddenBeyond(budget, 4000, hiddenPast);
+        }
+
+        frameHiddenBeyond(budget, 4000, hiddenPast);
+        assertTrue(budget.wasProbe());
+        assertTrue(budget.culled() * 100 >= budget.tested() * 15, "the probe's yield alone would have paid");
+        assertEquals(RasterBudget.FLOOR, budget.limit());
+    }
+
+    @Test
+    void fullPassIsNotProbed() {
+        var budget = new RasterBudget();
+
+        for (int i = 0; i < 16; i++) {
+            frame(budget, 4000, 0.9);
+        }
+        assertEquals(CEILING, budget.limit());
+
+        for (int i = 0; i < 2 * RasterBudget.PROBE_PERIOD; i++) {
+            frame(budget, 4000, 0.9);
+            assertFalse(budget.wasProbe(), "frame " + i);
+        }
     }
 }

@@ -109,6 +109,7 @@ public class OcclusionCuller {
 
     // When non-null, receives the queue entry ((packedLocalXYZ << 32) | latticeIndex) of every cell reported
     // visible, in traversal order; the count is published to SectionLattice.visibleCount at the end of the search.
+    // The count is kept either way, for the raster budget.
     // Used as the root set of the shadow search.
     private long[] visibleCells;
     private int visibleCount;
@@ -204,7 +205,7 @@ public class OcclusionCuller {
         this.process(visitor, viewport, searchDistance, useOcclusionCulling, allowFrustumClamping, frame);
 
         if (this.rasterActive) {
-            this.rasterBudget.endFrame();
+            this.rasterBudget.endFrame(this.visibleCount);
         }
 
         if (recordVisible) {
@@ -327,8 +328,12 @@ public class OcclusionCuller {
                 continue;
             }
 
-            if (visible && visibleCells != null) {
-                visibleCells[visibleCount++] = entry;
+            if (visible) {
+                if (visibleCells != null) {
+                    visibleCells[visibleCount] = entry;
+                }
+
+                visibleCount++;
             }
 
             int connections;
@@ -659,8 +664,10 @@ public class OcclusionCuller {
         int xyz = this.lattice.packXyz(origin.x(), origin.y(), origin.z());
 
         if (this.visibleCells != null) {
-            this.visibleCells[this.visibleCount++] = ((long) xyz << 32) | (idx & 0xFFFFFFFFL);
+            this.visibleCells[this.visibleCount] = ((long) xyz << 32) | (idx & 0xFFFFFFFFL);
         }
+
+        this.visibleCount++;
 
         int outgoing;
 

@@ -14,8 +14,13 @@ package org.embeddedt.embeddium.impl.render.chunk.occlusion;
  *
  * <p>Representative of the inside, that is: an occluder beyond the limit is never drawn, so whatever it hides is
  * never seen to be hidden, and a cliff a few chunks off would hold the limit at the floor for as long as the
- * camera stood there. So every {@link #PROBE_PERIOD} frames one frame runs unbudgeted, and when that pass yields
- * enough to pay for itself the limit jumps straight to it.
+ * camera stood there. So every {@link #PROBE_PERIOD} frames one frame runs unbudgeted, and when that pass pays
+ * for itself the limit jumps straight to it.
+ *
+ * <p>Yield cannot say whether it pays: a hidden section also stops the search behind it, so one cull removes a
+ * single section from the frame on gentle hills and dozens on cave-riddled terrain, at a similar yield. The probe
+ * instead compares the frame's visible count against the average of the frames before it, which, the camera
+ * having barely moved, is what the pass removed, and charges that against the tests it added.
  */
 public final class RasterBudget {
     /** Smallest squared chunk distance the limit can take. */
@@ -32,6 +37,9 @@ public final class RasterBudget {
 
     /** Every this many frames one runs unbudgeted, to find occlusion the limit cannot reach. */
     public static final int PROBE_PERIOD = 64;
+
+    /** A probe pays when it removes at least one section from the frame for every this many tests it adds. */
+    public static final int TESTS_PER_REMOVED = 2;
 
     private static final int EMA_SHIFT = 2;
     private static final int Q = 16;
@@ -53,6 +61,10 @@ public final class RasterBudget {
     private int frames;
     private boolean probing;
 
+    /** Moving averages, in 1/16ths, of the visible count and the tests of non-probe frames; -1 before the first. */
+    private int visibleEma = -1;
+    private int testedEma;
+
     private int farReached;
     private int farthest;
     private int tested;
@@ -61,7 +73,8 @@ public final class RasterBudget {
     /** @param ceiling squared chunk distance no reachable section exceeds */
     public void beginFrame(int ceiling) {
         this.ceiling = Math.max(FLOOR, ceiling);
-        this.probing = this.pinned == 0 && this.limit < this.ceiling && ++this.frames % PROBE_PERIOD == 0;
+        this.probing = this.pinned == 0 && this.limit < this.ceiling && ++this.frames % PROBE_PERIOD == 0
+                && this.visibleEma >= 0;
         this.frameLimit = this.probing ? UNBOUNDED : this.limit();
         this.testable = this.frameLimit >= this.ceiling ? UNBOUNDED
                 : Math.min(this.ceiling, saturatingDouble(saturatingDouble(this.frameLimit)));
@@ -91,13 +104,27 @@ public final class RasterBudget {
         this.culled++;
     }
 
-    public void endFrame() {
+    /** @param visible sections the search found visible this frame */
+    public void endFrame(int visible) {
+        if (!this.probing) {
+            if (this.visibleEma < 0) {
+                this.visibleEma = visible << 4;
+                this.testedEma = this.tested << 4;
+            } else {
+                this.visibleEma += ((visible << 4) - this.visibleEma) >> EMA_SHIFT;
+                this.testedEma += ((this.tested << 4) - this.testedEma) >> EMA_SHIFT;
+            }
+        }
+
         if (this.tested < MIN_SAMPLE) return;
 
         int yield = (int) (((long) this.culled << Q) / this.tested);
 
         if (this.probing) {
-            if (yield >= HIGH_YIELD) {
+            int removed = (this.visibleEma >> 4) - visible;
+            int added = this.tested - (this.testedEma >> 4);
+
+            if (removed > 0 && (long) removed * TESTS_PER_REMOVED >= added) {
                 this.limit = this.ceiling;
                 this.yieldEma = yield;
             }
@@ -132,6 +159,8 @@ public final class RasterBudget {
     public void copyFrom(RasterBudget other) {
         this.limit = other.limit;
         this.yieldEma = other.yieldEma;
+        this.visibleEma = other.visibleEma;
+        this.testedEma = other.testedEma;
     }
 
     public int limit() {
