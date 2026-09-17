@@ -153,14 +153,17 @@ if (generateSequence(project) { it.parent }.any { it.name == "modern" }) {
             }
         }
     }
-    val platformVersionSourceDir = if((stonecutterExt?.compare(stonecutterExt.current.version, "1.21.11") ?: -1) >= 0) {
-        "postmodern"
+    fun isAtLeast(version: String) = (stonecutterExt?.compare(stonecutterExt.current.version, version) ?: -1) >= 0
+    val platformVersionSourceDirs = if (isAtLeast("1.21.11")) {
+        // 26.3 moved the GPU abstraction to com.mojang.renderpearl and split level extraction out of
+        // LevelRenderer, so the renderer glue lives in a separate folder per side of that change.
+        listOf("postmodern", if (isAtLeast("26.3")) "renderpearl" else "blaze3d")
     } else {
-        "modern"
+        listOf("modern")
     }
     sourceSets {
         main {
-            java.srcDir("src/main/${platformVersionSourceDir}_java")
+            platformVersionSourceDirs.forEach { java.srcDir("src/main/${it}_java") }
         }
     }
 }
@@ -193,6 +196,11 @@ tasks.named<ProcessResources>("processResources") {
         }
         inputProps.put("mixinCompatLevel", mixinCompatLevel)
     }
+
+    // NeoForge 26.3 splits the mod list image into bannerFile and iconFile, and warns about logoFile.
+    // Our image is a square icon; older loaders only understand logoFile.
+    val usesIconFile = modLoader == ModLoader.NEOFORGE && stonecutterExt?.eval(minecraftVersion, ">=26.3") == true
+    inputProps.put("mod_image_key", if (usesIconFile) "iconFile" else "logoFile")
 
     inputProps.forEach { (key, value) ->
         inputs.property(key, value)

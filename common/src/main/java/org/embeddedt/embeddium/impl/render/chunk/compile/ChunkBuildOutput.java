@@ -15,11 +15,20 @@ import org.jetbrains.annotations.Nullable;
 public class ChunkBuildOutput extends ChunkTaskOutput {
     public final BuiltRenderSectionData info;
     public final Reference2ReferenceMap<TerrainRenderPass, BuiltSectionMeshParts> meshes;
+    /**
+     * The {@link System#nanoTime()} at which the world state for this build was captured, or 0 if unknown.
+     */
+    public final long snapshotTimeNanos;
 
     public ChunkBuildOutput(RenderSection render, BuiltRenderSectionData info, Reference2ReferenceMap<TerrainRenderPass, BuiltSectionMeshParts> meshes, int buildTime) {
+        this(render, info, meshes, buildTime, 0);
+    }
+
+    public ChunkBuildOutput(RenderSection render, BuiltRenderSectionData info, Reference2ReferenceMap<TerrainRenderPass, BuiltSectionMeshParts> meshes, int buildTime, long snapshotTimeNanos) {
         super(render, buildTime);
         this.info = info;
         this.meshes = meshes;
+        this.snapshotTimeNanos = snapshotTimeNanos;
 
         if (this.info != null) {
             this.info.bake();

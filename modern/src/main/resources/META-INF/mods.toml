@@ -4,7 +4,7 @@ license = "$license"
 issueTrackerURL = "$issue_tracker_url"
 
 [[mods]]
-logoFile="icon.png"
+${mod_image_key}="icon.png"
 modId = "$mod_id"
 version = "$mod_version"
 displayName = "$mod_display_name"

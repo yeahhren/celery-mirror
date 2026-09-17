@@ -159,7 +159,13 @@ public abstract class BakedQuadMixin implements BakedQuadView {
     @Override
     @Unique(silent = true) // The target class has a function with the same name in a remapped environment
     public boolean hasShade() {
+        //? if <26.3 {
         return this.materialInfo().shade();
+        //?} else {
+        //// Vanilla models replaced "shade": false with a shade direction override of "up", which has full
+        //// brightness under standard cardinal lighting. Other override directions are not modelled.
+        //return this.materialInfo().shadeDirectionOverride() == null;
+        //?}
     }
 
     @Override

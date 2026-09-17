@@ -15,7 +15,10 @@ public class FogHelper implements FogService {
     private static final FogHelper INSTANCE = new FogHelper();
 
     private static FogData fogData() {
+        //? if <26.3 {
         return Minecraft.getInstance().gameRenderer.getGameRenderState().levelRenderState.cameraRenderState.fogData;
+        //?} else
+        //return Minecraft.getInstance().gameRenderer.gameRenderState().levelRenderState.cameraRenderState.fogData;
     }
 
     @Override
@@ -81,7 +84,7 @@ public class FogHelper implements FogService {
         @Override
         public void setup() {
             this.uFogColor.set(FogHelper.INSTANCE.getFogColor());
-            var data = Minecraft.getInstance().gameRenderer.getGameRenderState().levelRenderState.cameraRenderState.fogData;
+            var data = fogData();
             this.uRenderDistFogStart.set(data.renderDistanceStart);
             this.uRenderDistFogEnd.set(data.renderDistanceEnd);
             this.uEnvFogStart.set(data.environmentalStart);

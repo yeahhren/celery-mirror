@@ -166,7 +166,8 @@ createStonecutterProject("modern", listOf(
         CeleritasTarget("1.18.2", listOf("forge")),
         //CeleritasTarget("1.20.4", listOf("neoforge")),
         CeleritasTarget("1.21.1", listOf("fabric", "neoforge")),
-        CeleritasTarget("26.1.2", listOf("neoforge"))
+        CeleritasTarget("26.1.2", listOf("neoforge")),
+        CeleritasTarget("26.3", listOf("neoforge"))
         //CeleritasTarget("1.19.2", listOf("forge", "fabric"))
 ), { it.friendlyName }) { targets ->
     targets.forEach {

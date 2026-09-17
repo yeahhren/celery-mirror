@@ -197,6 +197,13 @@ public class MojangVertexConsumer implements VertexConsumer, AutoCloseable {
     }
     *///?}
 
+    //? if >=26.3 {
+    /*@Override
+    public VertexConsumer setUv3(float u, float v) {
+        return this;
+    }
+    *///?}
+
 
     //? if >=1.17 <1.21 {
 

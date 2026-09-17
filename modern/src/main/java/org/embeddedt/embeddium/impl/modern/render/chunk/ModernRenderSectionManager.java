@@ -116,6 +116,14 @@ public class ModernRenderSectionManager extends RenderSectionManager {
                 this.useRasterOcclusionCulling());
     }
 
+    //? if >=26.3 {
+    /*@Override
+    protected void onSectionBuilt(RenderSection render, org.embeddedt.embeddium.impl.render.chunk.compile.ChunkBuildOutput output) {
+        // Vanilla hides transient blocks once a compile that saw them finishes, so they don't overlap the real block
+        Minecraft.getInstance().levelRenderer.removeTransientBlocksInSection(SectionPos.asLong(render.getChunkX(), render.getChunkY(), render.getChunkZ()), output.snapshotTimeNanos);
+    }
+    *///?}
+
     @Override
     protected void invalidateCachedSectionData(RenderSection section) {
         super.invalidateCachedSectionData(section);

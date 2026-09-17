@@ -3,6 +3,7 @@ package org.embeddedt.embeddium.impl.render;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.SheetedDecalTextureGenerator;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+//? if <1.21.11
 import com.mojang.blaze3d.vertex.VertexMultiConsumer;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import lombok.Setter;
@@ -11,6 +12,7 @@ import net.irisshaders.iris.shaderpack.materialmap.WorldRenderingSettings;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+//? if <1.21.11
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderBuffers;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
@@ -114,11 +116,13 @@ public class CeleritasWorldRenderer extends SimpleWorldRenderer<ClientLevel,
     protected void initRenderer(CommandList commandList) {
         super.initRenderer(commandList);
 
+        //? if <26.3 {
         // Forge workaround - reset VSync flag
         var window = Minecraft.getInstance().getWindow();
         if (window != null) {
             window.updateVsync(Minecraft.getInstance().options.enableVsync/*? if >=1.19 {*/().get()/*?}*/);
         }
+        //?}
 
         BlendedColorProvider.checkBlendingEnabled();
     }
@@ -207,7 +211,7 @@ public class CeleritasWorldRenderer extends SimpleWorldRenderer<ClientLevel,
             }
              */
 
-            //? if forgelike && >=1.19.2 {
+            //? if forgelike && >=1.19.2 && <26.3 {
             if (blockEntity.hasCustomOutlineRendering(this.client.player)) {
                 this.blockEntityRequestedOutline = true;
             }
@@ -275,7 +279,12 @@ public class CeleritasWorldRenderer extends SimpleWorldRenderer<ClientLevel,
             crumblingOverlay = null;
         }
         // intentionally block the frustum culling
+        //? if <26.3 {
         var state = dispatcher.tryExtractRenderState(entity, context.tickDelta(), crumblingOverlay, null);
+        //?} else {
+        //// Block entities whose renderers draw off-screen are extracted by vanilla from the level's global list
+        //var state = dispatcher.tryExtractRenderState(entity, context.tickDelta(), crumblingOverlay, false, null);
+        //?}
         if (state != null) {
             context.renderState().blockEntityRenderStates.add(state);
         }

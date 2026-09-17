@@ -62,6 +62,7 @@ public class ChunkBuilderMeshingTask extends ChunkBuilderTask<ChunkBuildOutput> 
     private final ChunkRenderContext renderContext;
 
     private final int buildTime;
+    private final long snapshotTimeNanos;
     private final Vector3d camera;
     private final boolean rasterOcclusion;
 
@@ -71,6 +72,8 @@ public class ChunkBuilderMeshingTask extends ChunkBuilderTask<ChunkBuildOutput> 
         this.render = render;
         this.renderContext = renderContext;
         this.buildTime = time;
+        // The world slice was captured by the caller just before this task was created
+        this.snapshotTimeNanos = System.nanoTime();
         this.camera = camera;
         this.rasterOcclusion = rasterOcclusion;
     }
@@ -262,7 +265,7 @@ public class ChunkBuilderMeshingTask extends ChunkBuilderTask<ChunkBuildOutput> 
 
         postSectionDataBuiltEvent(renderData);
 
-        return new ChunkBuildOutput(this.render, renderData, meshes, this.buildTime);
+        return new ChunkBuildOutput(this.render, renderData, meshes, this.buildTime, this.snapshotTimeNanos);
     }
 
     private static void postSectionDataBuiltEvent(MinecraftBuiltRenderSectionData<TextureAtlasSprite, BlockEntity> renderData) {

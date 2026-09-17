@@ -28,8 +28,14 @@ public class ArrayLightDataCache extends LightDataAccess {
 
         BlockState state = world.getBlockState(pos);
 
+        //? if <26.3 {
         boolean em = state.emissiveRendering(/*? if >=1.16 {*/world, pos/*?}*/);
         boolean op = state.isViewBlocking(world, pos) && (
+        //?} else {
+        /*boolean em = state.emissiveRendering();
+        // Vanilla only passes a non-full box for the camera's near plane; light data wants the whole block
+        boolean op = state.isViewBlocking(world, pos, net.minecraft.world.phys.AABB.unitCubeFromLowerCorner(net.minecraft.world.phys.Vec3.atLowerCornerOf(pos))) && (
+        *///?}
                 //? if <26.1 {
                 state.getLightBlock(world, pos) != 0
                 //?} else
@@ -57,8 +63,12 @@ public class ArrayLightDataCache extends LightDataAccess {
                 int packedCoords = LevelRenderer.getLightColor(/*? if >=1.21.11 {*/ /*LevelRenderer.BrightnessGetter.DEFAULT, *//*?}*/ world, state, pos);
                 bl = net.minecraft.client.renderer.LightTexture.block(packedCoords);
                 sl = net.minecraft.client.renderer.LightTexture.sky(packedCoords);
-                //?} else {
+                //?} else if <26.3 {
                 /*int packedCoords = LevelRenderer.getLightCoords(LevelRenderer.BrightnessGetter.DEFAULT, world, state, pos);
+                bl = net.minecraft.util.LightCoordsUtil.block(packedCoords);
+                sl = net.minecraft.util.LightCoordsUtil.sky(packedCoords);
+                *///?} else {
+                /*int packedCoords = net.minecraft.util.LightCoordsUtil.getLightCoords(net.minecraft.util.LightCoordsUtil.BrightnessGetter.DEFAULT, world, state, pos);
                 bl = net.minecraft.util.LightCoordsUtil.block(packedCoords);
                 sl = net.minecraft.util.LightCoordsUtil.sky(packedCoords);
                 *///?}

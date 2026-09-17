@@ -156,7 +156,7 @@ public class ModuleScanner {
     private static boolean isModuleLoaded(List<NativeModuleLister.NativeModuleInfo> modules, String[] names) {
         for (var name : names) {
             for (var module : modules) {
-                if (module.name.equalsIgnoreCase(name)) {
+                if (module./*? if <26.3 {*/name/*?} else {*//*name()*//*?}*/.equalsIgnoreCase(name)) {
                     return true;
                 }
             }

@@ -648,6 +648,8 @@ public abstract class RenderSectionManager {
 
                 // We only change the translucency info on full rebuilds, as sorts can keep using the same data
                 this.updateTranslucencyInfo(result.render, buildResult.meshes, latest);
+
+                this.onSectionBuilt(result.render, buildResult);
             }
 
             var job = result.render.getBuildCancellationToken();
@@ -727,6 +729,12 @@ public abstract class RenderSectionManager {
     }
 
     @MustBeInvokedByOverriders
+    /**
+     * Called on the main thread once the result of a (non-sort) build for the given section has been uploaded.
+     */
+    protected void onSectionBuilt(RenderSection render, ChunkBuildOutput output) {
+    }
+
     protected boolean updateSectionInfo(RenderSection render, @Nullable BuiltRenderSectionData info) {
         boolean changed = render.setInfo(info);
 
@@ -837,7 +845,7 @@ public abstract class RenderSectionManager {
                     section.lastCameraZ = this.cameraPosition.z;
                 }
             } else {
-                var result = new ChunkJobResult.Success<>(new ChunkBuildOutput(section, RenderSection.EMPTY_DATA, Reference2ReferenceMaps.emptyMap(), frame), -1);
+                var result = new ChunkJobResult.Success<>(new ChunkBuildOutput(section, RenderSection.EMPTY_DATA, Reference2ReferenceMaps.emptyMap(), frame, System.nanoTime()), -1);
                 this.buildResults.add(result);
 
                 section.setBuildCancellationToken(null);
