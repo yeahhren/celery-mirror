@@ -77,7 +77,7 @@ public class SodiumGameOptions implements OptionStorage<SodiumGameOptions> {
 
         public AsyncOcclusionMode asyncOcclusionMode = AsyncOcclusionMode.ONLY_SHADOW;
 
-        public boolean useRasterOcclusionCulling = true;
+        public boolean useRasterOcclusionCulling = false;
     }
 
     public static class AdvancedSettings {
