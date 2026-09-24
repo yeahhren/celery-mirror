@@ -32,7 +32,6 @@ public class ShaderLoader {
     private static final Pattern OUT_PARAM = Pattern.compile("^out ", Pattern.MULTILINE);
     private static final String LEGACY_PREAMBLE = String.join("\n",
             "#version 120",
-            "#extension GL_EXT_gpu_shader4 : require",
             "#define LEGACY",
             "#define uint unsigned int",
             "#define texture texture2D"
