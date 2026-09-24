@@ -12,7 +12,7 @@ import java.util.Collection;
 import java.util.List;
 
 public class FogHelper implements FogService {
-    private static final FogHelper INSTANCE = new FogHelper();
+    public static final FogHelper INSTANCE = new FogHelper();
 
     private static FogData fogData() {
         return Minecraft.getInstance().gameRenderer.getGameRenderState().levelRenderState.cameraRenderState.fogData;
@@ -57,7 +57,7 @@ public class FogHelper implements FogService {
     private static class PostmodernFogComponent implements ChunkShaderComponent {
         private static final ChunkShaderComponent.Factory<PostmodernFogComponent> FACTORY = new ChunkShaderComponent.Factory<>() {
             @Override
-            public PostmodernFogComponent create(ShaderBindingContext context) {
+            public PostmodernFogComponent create(ShaderBindingContext context, FogService fogService) {
                 return new PostmodernFogComponent(context);
             }
 
