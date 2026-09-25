@@ -7,7 +7,6 @@ import org.embeddedt.embeddium.impl.gl.shader.uniform.GlUniformInt;
 import org.embeddedt.embeddium.impl.gl.shader.uniform.GlUniformMatrix4f;
 import org.embeddedt.embeddium.impl.gl.tessellation.GlPrimitiveType;
 import org.embeddedt.embeddium.impl.render.chunk.compile.sorting.QuadPrimitiveType;
-import org.embeddedt.embeddium.impl.render.chunk.fog.FogService;
 import org.embeddedt.embeddium.impl.render.chunk.terrain.TerrainRenderPass;
 import org.joml.Matrix4fc;
 import org.taumc.celeritas.lwjgl.MemoryStack;
@@ -37,7 +36,7 @@ public class DefaultChunkShaderInterface implements ChunkShaderInterface {
 
     private GlPrimitiveType primitiveType;
 
-    public DefaultChunkShaderInterface(ShaderBindingContext context, ChunkShaderOptions options, FogService fogService) {
+    public DefaultChunkShaderInterface(ShaderBindingContext context, ChunkShaderOptions options, ChunkShaderEnvironment environment) {
         this.uniformModelViewMatrix = context.bindUniform("u_ModelViewMatrix", GlUniformMatrix4f::new);
         this.uniformProjectionMatrix = context.bindUniform("u_ProjectionMatrix", GlUniformMatrix4f::new);
         this.uniformRegionOffset = context.bindUniform("u_RegionOffset", GlUniformFloat3v::new);
@@ -49,7 +48,7 @@ public class DefaultChunkShaderInterface implements ChunkShaderInterface {
             this.uniformTextures.put(ChunkShaderTextureSlot.LIGHT, context.bindUniform("u_LightTex", GlUniformInt::new));
         }
 
-        this.components = options.components().stream().map(c -> c.create(context, fogService)).toList();
+        this.components = options.components().stream().map(c -> c.create(context, environment)).toList();
     }
 
     @Deprecated // the shader interface should not modify pipeline state

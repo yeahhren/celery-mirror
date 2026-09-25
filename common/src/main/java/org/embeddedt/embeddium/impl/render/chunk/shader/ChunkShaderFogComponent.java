@@ -24,8 +24,8 @@ public abstract class ChunkShaderFogComponent implements ChunkShaderComponent {
     }
 
     public static class None extends ChunkShaderFogComponent {
-        public None(ShaderBindingContext context, FogService fogService) {
-            super(fogService);
+        public None(ShaderBindingContext context, ChunkShaderEnvironment environment) {
+            super(environment.fogService());
         }
 
         @Override
@@ -38,8 +38,8 @@ public abstract class ChunkShaderFogComponent implements ChunkShaderComponent {
         private final GlUniformFloat4v uFogColor;
         private final GlUniformFloat uFogDensity;
 
-        public Exp(ShaderBindingContext context, FogService fogService) {
-            super(fogService);
+        public Exp(ShaderBindingContext context, ChunkShaderEnvironment environment) {
+            super(environment.fogService());
 
             this.uFogColor = context.bindUniform("u_FogColor", GlUniformFloat4v::new);
             this.uFogDensity = context.bindUniform("u_FogDensity", GlUniformFloat::new);
@@ -56,8 +56,8 @@ public abstract class ChunkShaderFogComponent implements ChunkShaderComponent {
         private final GlUniformFloat4v uFogColor;
         private final GlUniformFloat uFogDensity;
 
-        public Exp2(ShaderBindingContext context, FogService fogService) {
-            super(fogService);
+        public Exp2(ShaderBindingContext context, ChunkShaderEnvironment environment) {
+            super(environment.fogService());
 
             this.uFogColor = context.bindUniform("u_FogColor", GlUniformFloat4v::new);
             this.uFogDensity = context.bindUniform("u_FogDensity", GlUniformFloat::new);
@@ -77,8 +77,8 @@ public abstract class ChunkShaderFogComponent implements ChunkShaderComponent {
         private final GlUniformFloat uFogStart;
         private final GlUniformFloat uFogEnd;
 
-        public Smooth(ShaderBindingContext context, FogService fogService) {
-            super(fogService);
+        public Smooth(ShaderBindingContext context, ChunkShaderEnvironment environment) {
+            super(environment.fogService());
 
             this.uFogColor = context.bindUniform("u_FogColor", GlUniformFloat4v::new);
             this.uFogShape = context.bindUniform("u_FogShape", GlUniformInt::new);

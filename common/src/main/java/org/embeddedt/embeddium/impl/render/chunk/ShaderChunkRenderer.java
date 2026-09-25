@@ -35,11 +35,11 @@ public abstract class ShaderChunkRenderer implements ChunkRenderer {
 
     protected final boolean enableLegacyGLPatches;
 
-    protected final FogService fogService;
+    protected final ChunkShaderEnvironment environment;
 
     public ShaderChunkRenderer(RenderDevice device, RenderPassConfiguration<?> renderPassConfiguration, FogService fogService) {
         this.device = device;
-        this.fogService = fogService;
+        this.environment = new ChunkShaderEnvironment(fogService);
         this.renderPassConfiguration = renderPassConfiguration;
         this.enableLegacyGLPatches = !LWJGL.isOpenGLVersionSupported(3, 2);
         if (this.enableLegacyGLPatches) {
@@ -112,7 +112,7 @@ public abstract class ShaderChunkRenderer implements ChunkRenderer {
             if (!this.enableLegacyGLPatches) {
                 builder.bindFragmentData("fragColor", ChunkShaderBindingPoints.FRAG_COLOR);
             }
-            return builder.link((shader) -> new DefaultChunkShaderInterface(shader, options, this.fogService));
+            return builder.link((shader) -> new DefaultChunkShaderInterface(shader, options, this.environment));
         } finally {
             loadedShaders.forEach(GlShader::delete);
         }
@@ -120,7 +120,7 @@ public abstract class ShaderChunkRenderer implements ChunkRenderer {
 
     protected List<ChunkShaderComponent.Factory<?>> getShaderComponents() {
         var componentFactories = new ArrayList<ChunkShaderComponent.Factory<?>>(4);
-        componentFactories.add(this.fogService.getFogMode());
+        componentFactories.add(this.environment.fogService().getFogMode());
         return componentFactories;
     }
 
