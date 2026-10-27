@@ -233,73 +233,93 @@ public final class VertexFetchGenerator {
                 .flatMap(e -> e.components().stream())
                 .anyMatch(c -> c.conversion() == Conversion.FLOAT_BITS);
 
+        out.append("#define VERT_CAN_FETCH_CORNERS\n\n");
         out.append("uniform usamplerBuffer ").append(VERTEX_DATA_SAMPLER).append(";\n\n");
 
         if (needsFloatHelper) {
             appendFloatHelper(out);
         }
 
+        String fetch = legacyGlsl ? "texelFetchBuffer" : "texelFetch";
         int vertexWords = layout.vertex().getStride() / 4;
+        int headerWords = layout.header() != null ? layout.header().format().getStride() / 4 : 0;
+        int recordWords = headerWords + (verticesPerRecord * vertexWords);
+
+        List<Element> headerElements = elements.stream().filter(e -> e.components().get(0).scope() == Scope.HEADER).toList();
+        List<Element> vertexElements = elements.stream().filter(e -> e.components().get(0).scope() == Scope.VERTEX).toList();
+
+        // Holds one corner's per-vertex elements as their own types, so other corners of the primitive can be read too
+        out.append("struct _VertInputs {\n");
+
+        for (Element element : vertexElements) {
+            out.append("    ").append(element.type()).append(' ').append(element.name()).append(";\n");
+        }
+
+        out.append("};\n\n");
+
+        out.append("_VertInputs _vert_fetch_corner(int corner) {\n");
+        out.append("    int _vf_vertex = ((gl_VertexID / ").append(verticesPerRecord).append(") * ").append(recordWords).append(") + ");
+
+        if (headerWords != 0) {
+            out.append(headerWords).append(" + ");
+        }
+
+        out.append("(corner * ").append(vertexWords).append(");\n");
+        appendWordFetches(out, vertexElements, "_vf_vertex", fetch);
+        out.append("    _VertInputs v;\n");
+
+        for (Element element : vertexElements) {
+            out.append("    v.").append(element.name()).append(" = ").append(naturalExpression(element, legacyGlsl)).append(";\n");
+        }
+
+        out.append("    return v;\n");
+        out.append("}\n\n");
 
         out.append("void _vert_fetch() {\n");
         out.append("    _vert_corner = gl_VertexID % ").append(verticesPerRecord).append(";\n");
 
-        if (layout.header() != null) {
-            int headerWords = layout.header().format().getStride() / 4;
-            int recordWords = headerWords + (verticesPerRecord * vertexWords);
-
+        if (!headerElements.isEmpty()) {
             out.append("    int _vf_record = (gl_VertexID / ").append(verticesPerRecord).append(") * ").append(recordWords).append(";\n");
-            out.append("    int _vf_vertex = _vf_record + ").append(headerWords).append(" + (_vert_corner * ").append(vertexWords).append(");\n");
-        } else {
-            out.append("    int _vf_vertex = gl_VertexID * ").append(vertexWords).append(";\n");
-        }
+            appendWordFetches(out, headerElements, "_vf_record", fetch);
 
-        String fetch = legacyGlsl ? "texelFetchBuffer" : "texelFetch";
-
-        for (Scope scope : Scope.values()) {
-            var words = new TreeSet<Integer>();
-
-            for (Element element : elements) {
-                for (Component component : element.components()) {
-                    if (component.scope() == scope) {
-                        words.add(component.word());
-                    }
-                }
-            }
-
-            for (int word : words) {
-                out.append("    uint ").append(wordName(scope, word)).append(" = ").append(fetch).append('(').append(VERTEX_DATA_SAMPLER).append(", ")
-                        .append(scope == Scope.HEADER ? "_vf_record" : "_vf_vertex").append(" + ").append(word).append(").r;\n");
+            for (Element element : headerElements) {
+                out.append("    ").append(element.name()).append(" = ")
+                        .append(declaredType(element, declaredTypes).adapt(naturalExpression(element, legacyGlsl), element.type())).append(";\n");
             }
         }
 
-        for (Element element : elements) {
-            GlslType type = declaredType(element, declaredTypes);
-            var values = new ArrayList<String>(type.count());
+        out.append("    _VertInputs v = _vert_fetch_corner(_vert_corner);\n");
 
-            for (int i = 0; i < type.count(); i++) {
-                if (i < element.components().size()) {
-                    String value = componentExpression(element.components().get(i), legacyGlsl);
-                    values.add(type.scalar() == element.type().scalar() ? value : type.scalar().name + "(" + value + ")");
-                } else {
-                    values.add(i == 3 ? type.scalar().one : type.scalar().zero);
-                }
-            }
-
-            out.append("    ").append(element.name()).append(" = ");
-
-            if (type.count() == 1) {
-                out.append(values.get(0));
-            } else {
-                out.append(type).append('(').append(String.join(", ", values)).append(')');
-            }
-
-            out.append(";\n");
+        for (Element element : vertexElements) {
+            out.append("    ").append(element.name()).append(" = ")
+                    .append(declaredType(element, declaredTypes).adapt("v." + element.name(), element.type())).append(";\n");
         }
 
         out.append("}\n");
 
         return out.toString();
+    }
+
+    private static void appendWordFetches(StringBuilder out, List<Element> elements, String base, String fetch) {
+        var words = new TreeSet<Integer>();
+
+        for (Element element : elements) {
+            for (Component component : element.components()) {
+                words.add(component.word());
+            }
+        }
+
+        for (int word : words) {
+            Scope scope = elements.get(0).components().get(0).scope();
+            out.append("    uint ").append(wordName(scope, word)).append(" = ").append(fetch).append('(').append(VERTEX_DATA_SAMPLER)
+                    .append(", ").append(base).append(" + ").append(word).append(").r;\n");
+        }
+    }
+
+    private static String naturalExpression(Element element, boolean legacyGlsl) {
+        var values = element.components().stream().map(component -> componentExpression(component, legacyGlsl)).toList();
+
+        return values.size() == 1 ? values.get(0) : element.type() + "(" + String.join(", ", values) + ")";
     }
 
     private static GlslType declaredType(Element element, Map<String, GlslType> declaredTypes) {

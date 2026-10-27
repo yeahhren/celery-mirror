@@ -49,16 +49,24 @@ vec4 _get_rdh_factor() {
 #error "VERT_TEX_SCALE not defined"
 #endif
 
+vec3 _vert_decode_position(uvec4 pos_id) {
+    uvec3 position = (pos_id.xyz << 5u) | ((uvec3(pos_id.w) >> uvec3(0u, 5u, 10u)) & uvec3(0x1Fu));
+    return vec3(position) * VERT_POS_SCALE + VERT_POS_OFFSET;
+}
+
+// The low bits of each texture coordinate are stored with the draw parameters
+vec2 _vert_decode_tex_coord(uvec2 tex_coord, uint light_coord) {
+    uvec2 coord = (tex_coord << 2u) | ((uvec2(light_coord & 0xFFFFu) >> uvec2(4u, 6u)) & uvec2(0x3u));
+    return vec2(coord) * VERT_TEX_SCALE;
+}
+
 void _vert_init() {
     _vert_fetch();
 
     uint packed_draw_params = (a_LightCoord & 0xFFFFu);
 
-    uvec3 position = (a_PosId.xyz << 5u) | ((uvec3(a_PosId.w) >> uvec3(0u, 5u, 10u)) & uvec3(0x1Fu));
-    uvec2 tex_coord = (a_TexCoord << 2u) | ((uvec2(packed_draw_params) >> uvec2(4u, 6u)) & uvec2(0x3u));
-
-    _vert_position = (vec3(position) * VERT_POS_SCALE + VERT_POS_OFFSET);
-    _vert_tex_diffuse_coord = (vec2(tex_coord) * VERT_TEX_SCALE);
+    _vert_position = _vert_decode_position(a_PosId);
+    _vert_tex_diffuse_coord = _vert_decode_tex_coord(a_TexCoord, a_LightCoord);
     _vert_color = a_Color;
     _vert_rdh_factor = _get_rdh_factor();
 
@@ -69,11 +77,19 @@ void _vert_init() {
 
 #else
 
+vec3 _vert_decode_position(vec3 pos_id) {
+    return pos_id;
+}
+
+vec2 _vert_decode_tex_coord(vec2 tex_coord, uint light_coord) {
+    return tex_coord;
+}
+
 void _vert_init() {
     _vert_fetch();
 
-    _vert_position = a_PosId;
-    _vert_tex_diffuse_coord = a_TexCoord;
+    _vert_position = _vert_decode_position(a_PosId);
+    _vert_tex_diffuse_coord = _vert_decode_tex_coord(a_TexCoord, a_LightCoord);
     _vert_color = a_Color;
     _vert_rdh_factor = _get_rdh_factor();
 
@@ -86,5 +102,17 @@ void _vert_init() {
 
     // Vertex Light
     _vert_tex_light_coord = ivec2((uvec2((a_LightCoord >> 16) & 0xFFFFu) >> uvec2(0, 8)) & uvec2(0xFFu));
+}
+#endif
+
+#ifdef VERT_CAN_FETCH_CORNERS
+// Decoded values of another corner of this vertex's primitive, which pulled vertex data makes available
+vec3 _vert_corner_position(int corner) {
+    return _vert_decode_position(_vert_fetch_corner(corner).a_PosId);
+}
+
+vec2 _vert_corner_tex_coord(int corner) {
+    _VertInputs v = _vert_fetch_corner(corner);
+    return _vert_decode_tex_coord(v.a_TexCoord, v.a_LightCoord);
 }
 #endif

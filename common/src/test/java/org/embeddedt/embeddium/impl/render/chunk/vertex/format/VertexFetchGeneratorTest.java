@@ -107,8 +107,8 @@ class VertexFetchGeneratorTest {
 
         assertTrue(attributes.contains("in vec4 mc_Entity;"));
         assertTrue(pulled.contains("\nvec4 mc_Entity;"));
-        assertTrue(pulled.contains("mc_Entity = vec4(float((int((_vf_v0 << 16u)) >> 16)), float((int(_vf_v0) >> 16)), 0.0, 1.0);"),
-                pulled);
+        assertTrue(pulled.contains("v.mc_Entity = vec2(float((int((_vf_v0 << 16u)) >> 16)), float((int(_vf_v0) >> 16)));"), pulled);
+        assertTrue(pulled.contains("mc_Entity = vec4(v.mc_Entity, 0.0, 1.0);"), pulled);
     }
 
     @Test
@@ -120,8 +120,7 @@ class VertexFetchGeneratorTest {
 
         String pulled = VertexFetchGenerator.generate(layout, 4, VertexFetchMode.PULLED, false, declared);
 
-        assertTrue(pulled.contains("at_midBlock = ivec2(int(float((int((_vf_v0 << 24u)) >> 24))), int(float((int((_vf_v0 << 16u)) >> 24))));"),
-                pulled);
+        assertTrue(pulled.contains("at_midBlock = ivec2(v.at_midBlock);"), pulled);
     }
 
     @Test
