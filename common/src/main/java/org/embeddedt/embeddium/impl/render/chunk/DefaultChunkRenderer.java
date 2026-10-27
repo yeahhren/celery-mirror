@@ -35,9 +35,9 @@ public abstract class DefaultChunkRenderer extends ShaderChunkRenderer {
 
     /**
      * The texture unit that pulled passes read vertex data from. Loaders bind their own textures to low units, so this
-     * stays clear of them.
+     * stays clear of them. Shader pack programs reserve it when they pull vertex data.
      */
-    private static final int VERTEX_DATA_TEXTURE_UNIT = 15;
+    public static final int VERTEX_DATA_TEXTURE_UNIT = 15;
 
     /**
      * Stands in for vertex attributes in pulled passes. Compatibility profiles leave a draw undefined when attribute
@@ -102,9 +102,11 @@ public abstract class DefaultChunkRenderer extends ShaderChunkRenderer {
 
             boolean pulled = renderPass.vertexFetchMode() == VertexFetchMode.PULLED;
 
+            int previousActiveTexture = 0;
+
             if (pulled) {
                 this.currentVertexFormat = PLACEHOLDER_ATTRIBUTE_FORMAT;
-                LWJGL.glActiveTexture(GL13.GL_TEXTURE0 + VERTEX_DATA_TEXTURE_UNIT);
+                previousActiveTexture = this.activateTextureUnit(GL13.GL_TEXTURE0 + VERTEX_DATA_TEXTURE_UNIT);
             } else {
                 this.currentVertexFormat = ChunkVertexLayout.requireAttributes(renderPass.vertexType().getLayout());
             }
@@ -162,9 +164,7 @@ public abstract class DefaultChunkRenderer extends ShaderChunkRenderer {
             }
 
             if (pulled) {
-                // The game caches the active unit, so it has to be put back.
-                // TODO: don't assume unit 0 was active before the pass
-                LWJGL.glActiveTexture(GL13.GL_TEXTURE0);
+                this.activateTextureUnit(previousActiveTexture);
             }
 
             this.currentVertexFormat = null;
@@ -174,6 +174,18 @@ public abstract class DefaultChunkRenderer extends ShaderChunkRenderer {
         }
 
         this.end(renderPass);
+    }
+
+    /**
+     * Makes the given texture unit active. Platforms whose renderer caches the active unit must update that cache.
+     *
+     * @param unit the unit, as {@code GL_TEXTURE0 + n}
+     * @return the unit that was active before, in the same form
+     */
+    protected int activateTextureUnit(int unit) {
+        LWJGL.glActiveTexture(unit);
+        // TODO: don't assume unit 0 was active before the pass
+        return GL13.GL_TEXTURE0;
     }
 
     private static void setModelMatrixUniforms(ChunkShaderInterface shader, RenderRegion region, CameraTransform camera) {

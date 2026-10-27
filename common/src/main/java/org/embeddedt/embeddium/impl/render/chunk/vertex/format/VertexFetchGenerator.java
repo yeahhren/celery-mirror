@@ -7,24 +7,26 @@ import org.embeddedt.embeddium.impl.gl.attribute.GlVertexFormat;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * Generates the GLSL that supplies a vertex type's inputs to {@code chunk_vertex.glsl}.
+ * Generates the GLSL that declares every element of a {@link ChunkVertexLayout} as a vertex shader input.
  * <p>
- * With attribute fetch, the inputs are declared as {@code in} variables. When pulled, they are declared as globals of the
- * same names and types, and {@code _vert_fetch()} fills them from the {@code u_VertexData} texture buffer, converting each
- * component the way attribute fetch would for the same {@link GlVertexAttribute}.
+ * With attribute fetch, the elements are declared as {@code in} variables. When pulled, they are declared as globals of the
+ * same names and types, and {@code _vert_fetch()} fills them from the {@link #VERTEX_DATA_SAMPLER} texture buffer,
+ * converting each component the way attribute fetch would for the same {@link GlVertexAttribute}.
+ * <p>
+ * Callers may declare an element with a different type than its own, as a shader may declare an attribute. Missing
+ * components are taken from {@code (0, 0, 0, 1)}, extra ones are dropped, and components are cast if the scalar types
+ * differ.
  */
 public final class VertexFetchGenerator {
     public static final String IMPORT_NAME = "sodium:generated/vertex_fetch.glsl";
 
     /**
-     * The inputs read by {@code chunk_vertex.glsl}, which must change in step with it. Other attributes are left for
-     * external shaders to declare themselves.
+     * The {@code usamplerBuffer} that pulled vertex data is read from.
      */
-    public static final Set<String> CHUNK_VERTEX_INPUTS = Set.of("a_PosId", "a_Color", "a_TexCoord", "a_LightCoord", "a_RdhFactor");
+    public static final String VERTEX_DATA_SAMPLER = "u_VertexData";
 
     public enum Scope {
         HEADER,
@@ -47,12 +49,74 @@ public final class VertexFetchGenerator {
      */
     public record Component(Scope scope, int word, int shift, int bits, Conversion conversion) {}
 
-    public record Element(String name, String glslType, List<Component> components) {}
+    public record Element(String name, GlslType type, List<Component> components) {}
+
+    public enum ScalarType {
+        FLOAT("float", "", "0.0", "1.0"),
+        INT("int", "i", "0", "1"),
+        UINT("uint", "u", "0u", "1u");
+
+        private final String name;
+        private final String vectorPrefix;
+        private final String zero;
+        private final String one;
+
+        ScalarType(String name, String vectorPrefix, String zero, String one) {
+            this.name = name;
+            this.vectorPrefix = vectorPrefix;
+            this.zero = zero;
+            this.one = one;
+        }
+    }
+
+    /**
+     * A scalar or vector type, the only kinds a vertex input can have here.
+     */
+    public record GlslType(ScalarType scalar, int count) {
+        public GlslType {
+            if (count < 1 || count > 4) {
+                throw new IllegalArgumentException("Vector types have 1 to 4 components, not " + count);
+            }
+        }
+
+        public static GlslType parse(String name) {
+            for (ScalarType scalar : ScalarType.values()) {
+                if (name.equals(scalar.name)) {
+                    return new GlslType(scalar, 1);
+                }
+
+                String prefix = scalar.vectorPrefix + "vec";
+
+                if (name.length() == prefix.length() + 1 && name.startsWith(prefix)) {
+                    int count = name.charAt(prefix.length()) - '0';
+
+                    if (count >= 2 && count <= 4) {
+                        return new GlslType(scalar, count);
+                    }
+                }
+            }
+
+            throw new IllegalArgumentException("Unsupported vertex input type " + name);
+        }
+
+        @Override
+        public String toString() {
+            return this.count == 1 ? this.scalar.name : this.scalar.vectorPrefix + "vec" + this.count;
+        }
+    }
 
     private VertexFetchGenerator() {}
 
     public static Map<String, String> sources(ChunkVertexLayout layout, int verticesPerPrimitive, VertexFetchMode mode, boolean legacyGlsl) {
-        return Map.of(IMPORT_NAME, generate(layout, verticesPerPrimitive, mode, legacyGlsl));
+        return sources(layout, verticesPerPrimitive, mode, legacyGlsl, Map.of());
+    }
+
+    /**
+     * @param declaredTypes GLSL types to declare elements with instead of their own, by element name
+     */
+    public static Map<String, String> sources(ChunkVertexLayout layout, int verticesPerPrimitive, VertexFetchMode mode, boolean legacyGlsl,
+                                              Map<String, GlslType> declaredTypes) {
+        return Map.of(IMPORT_NAME, generate(layout, verticesPerPrimitive, mode, legacyGlsl, declaredTypes));
     }
 
     public static List<Element> plan(ChunkVertexLayout layout) {
@@ -69,10 +133,6 @@ public final class VertexFetchGenerator {
 
     private static void addElements(List<Element> elements, GlVertexFormat format, Scope scope) {
         for (GlVertexAttribute attribute : format.getAttributes()) {
-            if (!CHUNK_VERTEX_INPUTS.contains(attribute.getName())) {
-                continue;
-            }
-
             Conversion conversion = conversionOf(attribute);
             int componentSize = attribute.getFormat().size();
             var components = new ArrayList<Component>(attribute.getCount());
@@ -82,7 +142,7 @@ public final class VertexFetchGenerator {
                 components.add(new Component(scope, offset / 4, (offset % 4) * 8, componentSize * 8, conversion));
             }
 
-            elements.add(new Element(attribute.getName(), glslType(conversion, attribute.getCount()), components));
+            elements.add(new Element(attribute.getName(), new GlslType(scalarType(conversion), attribute.getCount()), components));
         }
     }
 
@@ -108,27 +168,20 @@ public final class VertexFetchGenerator {
         }
     }
 
-    private static String glslType(Conversion conversion, int count) {
-        String scalar = switch (conversion) {
-            case UINT -> "uint";
-            case SINT -> "int";
-            default -> "float";
+    private static ScalarType scalarType(Conversion conversion) {
+        return switch (conversion) {
+            case UINT -> ScalarType.UINT;
+            case SINT -> ScalarType.INT;
+            default -> ScalarType.FLOAT;
         };
-
-        if (count == 1) {
-            return scalar;
-        }
-
-        String prefix = switch (conversion) {
-            case UINT -> "u";
-            case SINT -> "i";
-            default -> "";
-        };
-
-        return prefix + "vec" + count;
     }
 
     public static String generate(ChunkVertexLayout layout, int verticesPerPrimitive, VertexFetchMode mode, boolean legacyGlsl) {
+        return generate(layout, verticesPerPrimitive, mode, legacyGlsl, Map.of());
+    }
+
+    public static String generate(ChunkVertexLayout layout, int verticesPerPrimitive, VertexFetchMode mode, boolean legacyGlsl,
+                                  Map<String, GlslType> declaredTypes) {
         if (mode == VertexFetchMode.ATTRIBUTES && !layout.supportsAttributeFetch()) {
             throw new IllegalArgumentException("Layout cannot be fetched through vertex attributes: " + layout);
         }
@@ -146,7 +199,7 @@ public final class VertexFetchGenerator {
         String storage = mode == VertexFetchMode.ATTRIBUTES ? "in " : "";
 
         for (Element element : elements) {
-            out.append(storage).append(element.glslType()).append(' ').append(element.name()).append(";\n");
+            out.append(storage).append(declaredType(element, declaredTypes)).append(' ').append(element.name()).append(";\n");
         }
 
         out.append("\nint _vert_corner;\n\n");
@@ -163,7 +216,7 @@ public final class VertexFetchGenerator {
                 .flatMap(e -> e.components().stream())
                 .anyMatch(c -> c.conversion() == Conversion.FLOAT_BITS);
 
-        out.append("uniform usamplerBuffer u_VertexData;\n\n");
+        out.append("uniform usamplerBuffer ").append(VERTEX_DATA_SAMPLER).append(";\n\n");
 
         if (needsFloatHelper) {
             appendFloatHelper(out);
@@ -198,28 +251,30 @@ public final class VertexFetchGenerator {
             }
 
             for (int word : words) {
-                out.append("    uint ").append(wordName(scope, word)).append(" = ").append(fetch).append("(u_VertexData, ")
+                out.append("    uint ").append(wordName(scope, word)).append(" = ").append(fetch).append('(').append(VERTEX_DATA_SAMPLER).append(", ")
                         .append(scope == Scope.HEADER ? "_vf_record" : "_vf_vertex").append(" + ").append(word).append(").r;\n");
             }
         }
 
         for (Element element : elements) {
+            GlslType type = declaredType(element, declaredTypes);
+            var values = new ArrayList<String>(type.count());
+
+            for (int i = 0; i < type.count(); i++) {
+                if (i < element.components().size()) {
+                    String value = componentExpression(element.components().get(i), legacyGlsl);
+                    values.add(type.scalar() == element.type().scalar() ? value : type.scalar().name + "(" + value + ")");
+                } else {
+                    values.add(i == 3 ? type.scalar().one : type.scalar().zero);
+                }
+            }
+
             out.append("    ").append(element.name()).append(" = ");
 
-            if (element.components().size() == 1) {
-                out.append(componentExpression(element.components().get(0), legacyGlsl));
+            if (type.count() == 1) {
+                out.append(values.get(0));
             } else {
-                out.append(element.glslType()).append('(');
-
-                for (int i = 0; i < element.components().size(); i++) {
-                    if (i > 0) {
-                        out.append(", ");
-                    }
-
-                    out.append(componentExpression(element.components().get(i), legacyGlsl));
-                }
-
-                out.append(')');
+                out.append(type).append('(').append(String.join(", ", values)).append(')');
             }
 
             out.append(";\n");
@@ -228,6 +283,10 @@ public final class VertexFetchGenerator {
         out.append("}\n");
 
         return out.toString();
+    }
+
+    private static GlslType declaredType(Element element, Map<String, GlslType> declaredTypes) {
+        return declaredTypes.getOrDefault(element.name(), element.type());
     }
 
     /**

@@ -16,6 +16,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -79,6 +80,56 @@ class VertexFetchGeneratorTest {
         assertTrue(source.contains("texelFetchBuffer("));
         assertTrue(source.contains("_vf_bits_to_float("));
         assertFalse(source.contains("uintBitsToFloat"));
+    }
+
+    @Test
+    void declaresEveryElementOfTheLayout() {
+        var layout = ChunkVertexLayout.of(GlVertexFormat.builder(8)
+                .addElement("mc_Entity", 0, GlVertexAttributeFormat.SHORT, 2, false, false)
+                .addElement("anything_else", 4, GlVertexAttributeFormat.UNSIGNED_INT, 1, false, true)
+                .build());
+
+        String source = VertexFetchGenerator.generate(layout, 4, VertexFetchMode.ATTRIBUTES, false);
+
+        assertTrue(source.contains("in vec2 mc_Entity;"));
+        assertTrue(source.contains("in uint anything_else;"));
+    }
+
+    @Test
+    void declaredTypesPadLikeAttributeFetch() {
+        var layout = ChunkVertexLayout.of(GlVertexFormat.builder(4)
+                .addElement("mc_Entity", 0, GlVertexAttributeFormat.SHORT, 2, false, false)
+                .build());
+        var declared = Map.of("mc_Entity", VertexFetchGenerator.GlslType.parse("vec4"));
+
+        String attributes = VertexFetchGenerator.generate(layout, 4, VertexFetchMode.ATTRIBUTES, false, declared);
+        String pulled = VertexFetchGenerator.generate(layout, 4, VertexFetchMode.PULLED, false, declared);
+
+        assertTrue(attributes.contains("in vec4 mc_Entity;"));
+        assertTrue(pulled.contains("\nvec4 mc_Entity;"));
+        assertTrue(pulled.contains("mc_Entity = vec4(float((int((_vf_v0 << 16u)) >> 16)), float((int(_vf_v0) >> 16)), 0.0, 1.0);"),
+                pulled);
+    }
+
+    @Test
+    void declaredTypesTruncateAndCast() {
+        var layout = ChunkVertexLayout.of(GlVertexFormat.builder(4)
+                .addElement("at_midBlock", 0, GlVertexAttributeFormat.BYTE, 4, false, false)
+                .build());
+        var declared = Map.of("at_midBlock", VertexFetchGenerator.GlslType.parse("ivec2"));
+
+        String pulled = VertexFetchGenerator.generate(layout, 4, VertexFetchMode.PULLED, false, declared);
+
+        assertTrue(pulled.contains("at_midBlock = ivec2(int(float((int((_vf_v0 << 24u)) >> 24))), int(float((int((_vf_v0 << 16u)) >> 24))));"),
+                pulled);
+    }
+
+    @Test
+    void parsesOnlyScalarAndVectorTypes() {
+        assertEquals(new VertexFetchGenerator.GlslType(VertexFetchGenerator.ScalarType.UINT, 3), VertexFetchGenerator.GlslType.parse("uvec3"));
+        assertEquals(new VertexFetchGenerator.GlslType(VertexFetchGenerator.ScalarType.INT, 1), VertexFetchGenerator.GlslType.parse("int"));
+        assertThrows(IllegalArgumentException.class, () -> VertexFetchGenerator.GlslType.parse("mat4"));
+        assertThrows(IllegalArgumentException.class, () -> VertexFetchGenerator.GlslType.parse("vec5"));
     }
 
     /**

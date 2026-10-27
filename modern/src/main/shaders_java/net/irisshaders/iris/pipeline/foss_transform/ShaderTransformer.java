@@ -12,8 +12,8 @@ import org.embeddedt.embeddium.impl.gl.shader.ShaderConstants;
 import org.embeddedt.embeddium.impl.gl.shader.ShaderType;
 import org.embeddedt.embeddium.impl.render.chunk.compile.sorting.QuadPrimitiveType;
 import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkMeshFormats;
+import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkVertexLayout;
 import org.embeddedt.embeddium.impl.render.chunk.vertex.format.VertexFetchGenerator;
-import org.embeddedt.embeddium.impl.render.chunk.vertex.format.VertexFetchMode;
 import org.embeddedt.embeddium.impl.render.shader.ShaderLoader;
 import org.taumc.glsl.ShaderParser;
 import org.taumc.glsl.ShaderPrinter;
@@ -127,6 +127,7 @@ public class ShaderTransformer {
         EnumMap<ShaderType, String> result = new EnumMap<>(ShaderType.class);
         EnumMap<ShaderType, Transformer> types = new EnumMap<>(ShaderType.class);
         EnumMap<ShaderType, String> prepatched = new EnumMap<>(ShaderType.class);
+        Map<String, VertexFetchGenerator.GlslType> vertexInputTypes = new HashMap<>();
 
         for (ShaderType type : ShaderType.values()) {
             parameters.type = type;
@@ -226,6 +227,11 @@ public class ShaderTransformer {
                 }
             }
             CompTransformer.transformEach(transformer, parameters);
+
+            if (patchType == Patch.SODIUM && type == ShaderType.VERTEX) {
+                vertexInputTypes.putAll(takeLayoutInputs(transformer, ((SodiumParameters) parameters).vertexType.getLayout()));
+            }
+
             types.put(type, transformer);
 
             var extensions = versionPattern.matcher(getFormattedShader(parsedShader.pre(), "")).replaceFirst("").trim();
@@ -238,7 +244,7 @@ public class ShaderTransformer {
                 String header = prepatched.get(entry.getKey());
                 if (entry.getKey() == ShaderType.VERTEX && patchType == Patch.SODIUM) {
                     // Inject _vert_init contents
-                    header += computeCeleritasHeader((SodiumParameters)parameters);
+                    header += computeCeleritasHeader((SodiumParameters)parameters, vertexInputTypes);
                 }
                 String formattedShader = getFormattedShader(tree, header);
                 result.put(entry.getKey(), formattedShader);
@@ -247,10 +253,45 @@ public class ShaderTransformer {
         return result;
     }
 
-    private static String computeCeleritasHeader(SodiumParameters parameters) {
+    /**
+     * Removes the vertex stage's declarations of inputs that the layout provides, and returns the types they were declared
+     * with. The generated header then declares those inputs with the same types.
+     */
+    private static Map<String, VertexFetchGenerator.GlslType> takeLayoutInputs(Transformer translationUnit, ChunkVertexLayout layout) {
+        Set<String> layoutNames = new HashSet<>();
+        layout.vertex().getAttributes().forEach(attribute -> layoutNames.add(attribute.getName()));
+
+        if (layout.header() != null) {
+            layout.header().format().getAttributes().forEach(attribute -> layoutNames.add(attribute.getName()));
+        }
+
+        Map<String, VertexFetchGenerator.GlslType> declaredTypes = new HashMap<>();
+
+        for (int qualifier : new int[] { GLSLLexer.IN, GLSLLexer.ATTRIBUTE }) {
+            translationUnit.findQualifiers(qualifier).forEach((name, declaration) -> {
+                if (!layoutNames.contains(name)) {
+                    return;
+                }
+
+                var specifier = declaration.fully_specified_type().type_specifier();
+
+                if (specifier.array_specifier() != null) {
+                    throw new IllegalStateException("Vertex input " + name + " cannot be declared as an array");
+                }
+
+                declaredTypes.put(name, VertexFetchGenerator.GlslType.parse(specifier.type_specifier_nonarray().getText()));
+            });
+        }
+
+        declaredTypes.keySet().forEach(translationUnit::removeVariable);
+
+        return declaredTypes;
+    }
+
+    private static String computeCeleritasHeader(SodiumParameters parameters, Map<String, VertexFetchGenerator.GlslType> vertexInputTypes) {
         var defines = parameters.vertexType.getDefines();
         var generatedSources = VertexFetchGenerator.sources(parameters.vertexType.getLayout(),
-                QuadPrimitiveType.TRIANGULATED.getVerticesPerPrimitive(), VertexFetchMode.ATTRIBUTES, false);
+                QuadPrimitiveType.TRIANGULATED.getVerticesPerPrimitive(), parameters.vertexFetchMode, false, vertexInputTypes);
         String chunkVertexHeader = org.embeddedt.embeddium.impl.gl.shader.ShaderParser.parseShader(ShaderLoader.getShaderSource("sodium:include/chunk_vertex.glsl"), ShaderLoader.sourceProvider(generatedSources),
                 ShaderConstants.builder().addAll(defines).build());
         return "\n\n" + chunkVertexHeader + "\n\n";
@@ -285,26 +326,35 @@ public class ShaderTransformer {
             translationUnit.removeVariable("mc_midTexCoord");
         }
         translationUnit.replaceExpression("mc_midTexCoord", "iris_MidTex");
-        switch (type) {
-            case 0:
-                return;
-            case GLSLLexer.BOOL:
-                return;
-            case GLSLLexer.FLOAT:
-                translationUnit.injectFunction("float iris_MidTex = (mc_midTexCoord.x * " + textureScale + ").x;"); //TODO go back to variable if order is fixed
-                break;
-            case GLSLLexer.VEC2:
-                translationUnit.injectFunction("vec2 iris_MidTex = (mc_midTexCoord.xy * " + textureScale + ").xy;");
-                break;
-            case GLSLLexer.VEC3:
-                translationUnit.injectFunction("vec3 iris_MidTex = vec3(mc_midTexCoord.xy * " + textureScale + ", 0.0);");
-                break;
-            case GLSLLexer.VEC4:
-                translationUnit.injectFunction("vec4 iris_MidTex = vec4(mc_midTexCoord.xy * " + textureScale + ", 0.0, 1.0);");
-                break;
-            default:
 
+        String declaration;
+        String value;
+
+        switch (type) {
+            case GLSLLexer.FLOAT -> {
+                declaration = "float iris_MidTex;";
+                value = "(mc_midTexCoord.x * " + textureScale + ")";
+            }
+            case GLSLLexer.VEC2 -> {
+                declaration = "vec2 iris_MidTex;";
+                value = "(mc_midTexCoord.xy * " + textureScale + ")";
+            }
+            case GLSLLexer.VEC3 -> {
+                declaration = "vec3 iris_MidTex;";
+                value = "vec3(mc_midTexCoord.xy * " + textureScale + ", 0.0)";
+            }
+            case GLSLLexer.VEC4 -> {
+                declaration = "vec4 iris_MidTex;";
+                value = "vec4(mc_midTexCoord.xy * " + textureScale + ", 0.0, 1.0)";
+            }
+            default -> {
+                return;
+            }
         }
+
+        // Assigned in main rather than initialized, since pulled vertex data is only available once _vert_init has run
+        translationUnit.injectVariable(declaration);
+        translationUnit.prependMain("iris_MidTex = " + value + ";");
 
         translationUnit.injectVariable("in vec2 mc_midTexCoord;"); //TODO why is this inserted oddly?
 

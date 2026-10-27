@@ -91,14 +91,13 @@ public class IrisChunkProgramOverrides {
 
             createdShaders.values().forEach(builder::attachShader);
 
-            int i = 0;
             var terrainPass = pass.toTerrainPass(configuration);
-            if (terrainPass.vertexFetchMode() != VertexFetchMode.ATTRIBUTES) {
-                throw new UnsupportedOperationException("Vertex pulling is not supported with shader packs");
-            }
-            var vertexType = configuration.getVertexTypeForPass(terrainPass);
-            for (var attr : ChunkVertexLayout.requireAttributes(vertexType.getLayout()).getAttributes()) {
-                builder.bindAttribute(attr.getName(), i++);
+            if (terrainPass.vertexFetchMode() == VertexFetchMode.ATTRIBUTES) {
+                int i = 0;
+                var vertexType = configuration.getVertexTypeForPass(terrainPass);
+                for (var attr : ChunkVertexLayout.requireAttributes(vertexType.getLayout()).getAttributes()) {
+                    builder.bindAttribute(attr.getName(), i++);
+                }
             }
 			return builder
 				.link((shader) -> {
