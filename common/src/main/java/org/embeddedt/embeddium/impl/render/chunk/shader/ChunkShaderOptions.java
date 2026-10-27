@@ -2,6 +2,7 @@ package org.embeddedt.embeddium.impl.render.chunk.shader;
 
 import org.embeddedt.embeddium.impl.gl.shader.ShaderConstants;
 import org.embeddedt.embeddium.impl.render.chunk.terrain.TerrainRenderPass;
+import org.embeddedt.embeddium.impl.render.chunk.vertex.format.VertexFetchMode;
 
 import java.util.List;
 
@@ -19,6 +20,10 @@ public record ChunkShaderOptions(List<ChunkShaderComponent.Factory<?>> component
 
         if (this.pass.hasNoLightmap()) {
             constants.add("CELERITAS_NO_LIGHTMAP");
+        }
+
+        if (this.pass.vertexFetchMode() == VertexFetchMode.PULLED) {
+            constants.add("USE_VERTEX_PULLING");
         }
 
         constants.addAll(pass.extraDefines());

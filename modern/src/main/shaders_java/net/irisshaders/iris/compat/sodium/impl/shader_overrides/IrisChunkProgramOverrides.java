@@ -11,6 +11,7 @@ import org.embeddedt.embeddium.impl.render.chunk.shader.ChunkFogMode;
 import org.embeddedt.embeddium.impl.render.chunk.shader.ChunkShaderOptions;
 import org.embeddedt.embeddium.impl.render.chunk.terrain.TerrainRenderPass;
 import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkVertexLayout;
+import org.embeddedt.embeddium.impl.render.chunk.vertex.format.VertexFetchMode;
 import net.irisshaders.iris.Iris;
 import net.irisshaders.iris.gl.blending.BlendModeOverride;
 import net.irisshaders.iris.gl.blending.BufferBlendOverride;
@@ -91,7 +92,11 @@ public class IrisChunkProgramOverrides {
             createdShaders.values().forEach(builder::attachShader);
 
             int i = 0;
-            var vertexType = configuration.getVertexTypeForPass(pass.toTerrainPass(configuration));
+            var terrainPass = pass.toTerrainPass(configuration);
+            if (terrainPass.vertexFetchMode() != VertexFetchMode.ATTRIBUTES) {
+                throw new UnsupportedOperationException("Vertex pulling is not supported with shader packs");
+            }
+            var vertexType = configuration.getVertexTypeForPass(terrainPass);
             for (var attr : ChunkVertexLayout.requireAttributes(vertexType.getLayout()).getAttributes()) {
                 builder.bindAttribute(attr.getName(), i++);
             }

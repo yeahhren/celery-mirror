@@ -10,7 +10,10 @@ import net.irisshaders.iris.shaderpack.preprocessor.JcppProcessor;
 import org.apache.commons.lang3.mutable.MutableObject;
 import org.embeddedt.embeddium.impl.gl.shader.ShaderConstants;
 import org.embeddedt.embeddium.impl.gl.shader.ShaderType;
+import org.embeddedt.embeddium.impl.render.chunk.compile.sorting.QuadPrimitiveType;
 import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkMeshFormats;
+import org.embeddedt.embeddium.impl.render.chunk.vertex.format.VertexFetchGenerator;
+import org.embeddedt.embeddium.impl.render.chunk.vertex.format.VertexFetchMode;
 import org.embeddedt.embeddium.impl.render.shader.ShaderLoader;
 import org.taumc.glsl.ShaderParser;
 import org.taumc.glsl.ShaderPrinter;
@@ -246,7 +249,9 @@ public class ShaderTransformer {
 
     private static String computeCeleritasHeader(SodiumParameters parameters) {
         var defines = parameters.vertexType.getDefines();
-        String chunkVertexHeader = org.embeddedt.embeddium.impl.gl.shader.ShaderParser.parseShader(ShaderLoader.getShaderSource("sodium:include/chunk_vertex.glsl"), ShaderLoader::getShaderSource,
+        var generatedSources = VertexFetchGenerator.sources(parameters.vertexType.getLayout(),
+                QuadPrimitiveType.TRIANGULATED.getVerticesPerPrimitive(), VertexFetchMode.ATTRIBUTES, false);
+        String chunkVertexHeader = org.embeddedt.embeddium.impl.gl.shader.ShaderParser.parseShader(ShaderLoader.getShaderSource("sodium:include/chunk_vertex.glsl"), ShaderLoader.sourceProvider(generatedSources),
                 ShaderConstants.builder().addAll(defines).build());
         return "\n\n" + chunkVertexHeader + "\n\n";
     }

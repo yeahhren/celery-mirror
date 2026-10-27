@@ -23,7 +23,7 @@ public class VanillaLikeChunkVertex implements ChunkVertexType {
             .addElement("a_RdhFactor", 28, GlVertexAttributeFormat.BYTE, 4, true, false)
             .build();
 
-    public static final ChunkVertexLayout LAYOUT = new ChunkVertexLayout.Attributes(VERTEX_FORMAT);
+    public static final ChunkVertexLayout LAYOUT = ChunkVertexLayout.of(VERTEX_FORMAT);
 
     @Override
     public float getPositionScale() {

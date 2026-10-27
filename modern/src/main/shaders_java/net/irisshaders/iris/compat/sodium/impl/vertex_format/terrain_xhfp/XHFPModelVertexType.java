@@ -24,7 +24,7 @@ public class XHFPModelVertexType implements ChunkVertexType {
 		.addElement("at_midBlock", GlVertexFormat.NEXT_ALIGNED_POINTER, GlVertexAttributeFormat.BYTE, 4, false, false)
 		.build();
 
-	public static final ChunkVertexLayout LAYOUT = new ChunkVertexLayout.Attributes(VERTEX_FORMAT);
+	public static final ChunkVertexLayout LAYOUT = ChunkVertexLayout.of(VERTEX_FORMAT);
 
     private static final int TEXTURE_MAX_VALUE = 32768;
 

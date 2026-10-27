@@ -22,7 +22,7 @@ public class CompactChunkVertex implements ChunkVertexType {
 
     public static final int STRIDE = 24;
 
-    public static final ChunkVertexLayout LAYOUT = new ChunkVertexLayout.Attributes(VERTEX_FORMAT);
+    public static final ChunkVertexLayout LAYOUT = ChunkVertexLayout.of(VERTEX_FORMAT);
 
     private static final int POSITION_BITS = 21;
     private static final int POSITION_LOW_BITS = 5;
