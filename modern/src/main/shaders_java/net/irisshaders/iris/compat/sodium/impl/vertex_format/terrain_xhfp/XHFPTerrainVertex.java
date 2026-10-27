@@ -14,6 +14,7 @@ import org.embeddedt.embeddium.impl.modern.render.chunk.ContextAwareChunkVertexE
 import org.embeddedt.embeddium.impl.modern.render.chunk.compile.pipeline.BlockRenderContext;
 import org.embeddedt.embeddium.impl.render.chunk.terrain.material.Material;
 import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkVertexEncoder;
+import org.embeddedt.embeddium.impl.render.chunk.vertex.format.impl.VanillaLikeChunkVertex;
 import net.irisshaders.iris.vertices.ExtendedDataHelper;
 import net.irisshaders.iris.vertices.NormI8;
 import net.irisshaders.iris.vertices.NormalHelper;
@@ -55,8 +56,6 @@ public class XHFPTerrainVertex implements ChunkVertexEncoder, ContextAwareChunkV
     private final TextureAtlas blocksAtlas = (TextureAtlas)Minecraft.getInstance().getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS);
 
     private final FallbackTextureMaterials fallbackMaterials = WorldRenderingSettings.INSTANCE.getFallbackTextureMaterialMapping();
-
-    private final ChunkVertexEncoder baseEncoder = XHFPModelVertexType.BASE_VERTEX_TYPE.createEncoder();
 
     private static final int MID_TEX_OFFSET = XHFPModelVertexType.VERTEX_FORMAT.getAttribute("mc_midTexCoord").getPointer();
     private static final int MC_ENTITY_OFFSET = XHFPModelVertexType.VERTEX_FORMAT.getAttribute("mc_Entity").getPointer();
@@ -149,15 +148,22 @@ public class XHFPTerrainVertex implements ChunkVertexEncoder, ContextAwareChunkV
 		return false;
 	}
 
-    @Override
-	public long write(long ptr,
-					  Material material, Vertex vertex, int chunkId) {
+	@Override
+	public long writePrimitive(long ptr, Material material, Vertex[] vertices, int chunkId) {
+		for (Vertex vertex : vertices) {
+			ptr = this.writeVertex(ptr, material, vertex, chunkId);
+		}
+
+		return ptr;
+	}
+
+	private long writeVertex(long ptr, Material material, Vertex vertex, int chunkId) {
 		uSum += vertex.u;
 		vSum += vertex.v;
 		vertexCount++;
 
         vertex.rdhFactor = 0;
-        this.baseEncoder.write(ptr, material, vertex, chunkId);
+        VanillaLikeChunkVertex.writeVertex(ptr, material, vertex, chunkId);
 
         MemoryUtil.memPutShort(ptr + MC_ENTITY_OFFSET + 2, renderType);
         MemoryUtil.memPutInt(ptr + MID_BLOCK_OFFSET, ignoreMidBlock ? 0 : ExtendedDataHelper.computeMidBlock(vertex.x, vertex.y, vertex.z, localPosX, localPosY, localPosZ));

@@ -17,6 +17,7 @@ import org.embeddedt.embeddium.impl.render.chunk.multidraw.BatchAssembler;
 import org.embeddedt.embeddium.impl.render.chunk.region.RenderRegion;
 import org.embeddedt.embeddium.impl.render.chunk.shader.ChunkShaderInterface;
 import org.embeddedt.embeddium.impl.render.chunk.terrain.TerrainRenderPass;
+import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkVertexLayout;
 import org.embeddedt.embeddium.impl.render.viewport.CameraTransform;
 import java.util.Iterator;
 
@@ -77,7 +78,7 @@ public abstract class DefaultChunkRenderer extends ShaderChunkRenderer {
             Iterator<ChunkRenderList> iterator = renderLists.iterator(renderPass.isReverseOrder());
 
             this.currentRenderPass = renderPass;
-            this.currentVertexFormat = this.renderPassConfiguration.getVertexTypeForPass(this.currentRenderPass).getVertexFormat();
+            this.currentVertexFormat = ChunkVertexLayout.requireAttributes(this.renderPassConfiguration.getVertexTypeForPass(this.currentRenderPass).getLayout());
 
             this.configureShaderInterface(shader);
 

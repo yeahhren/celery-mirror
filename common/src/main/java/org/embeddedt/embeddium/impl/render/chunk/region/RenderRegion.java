@@ -162,15 +162,17 @@ public class RenderRegion {
         var storage = this.sectionRenderData.get(pass);
 
         if (storage == null) {
-            int stride = renderPassConfiguration.getVertexTypeForPass(pass).getVertexFormat().getStride();
+            var primitiveType = renderPassConfiguration.getPrimitiveTypeForPass(pass);
+            int bytesPerPrimitive = renderPassConfiguration.getVertexTypeForPass(pass).getLayout().bytesPerPrimitive(primitiveType);
 
-            if (this.commonVertexStride % stride != 0) {
-                throw new IllegalStateException("Pass " + pass + " uses a vertex stride of " + stride
+            if (this.commonVertexStride % bytesPerPrimitive != 0) {
+                throw new IllegalStateException("Pass " + pass + " uses " + bytesPerPrimitive + " bytes per primitive"
                         + ", which does not divide the region's common vertex stride of " + this.commonVertexStride
                         + "; its vertex format was not declared by the render pass configuration");
             }
 
-            this.sectionRenderData.put(pass, storage = new SectionRenderDataStorage(renderPassConfiguration.getPrimitiveTypeForPass(pass), pass.isSorted(), this.commonVertexStride / stride));
+            int verticesPerArenaElement = (this.commonVertexStride / bytesPerPrimitive) * primitiveType.getVerticesPerPrimitive();
+            this.sectionRenderData.put(pass, storage = new SectionRenderDataStorage(primitiveType, pass.isSorted(), verticesPerArenaElement));
             this.passSetUpdateCount++;
         }
 

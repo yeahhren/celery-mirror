@@ -11,6 +11,7 @@ import org.embeddedt.embeddium.impl.render.chunk.fog.FogService;
 import org.embeddedt.embeddium.impl.render.chunk.shader.*;
 import org.embeddedt.embeddium.impl.render.chunk.terrain.TerrainRenderPass;
 import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkVertexType;
+import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkVertexLayout;
 import org.embeddedt.embeddium.impl.render.shader.ShaderLoader;
 import org.jetbrains.annotations.Nullable;
 
@@ -74,7 +75,7 @@ public abstract class ShaderChunkRenderer implements ChunkRenderer {
             var builder = GlProgram.builder("sodium:chunk_shader");
             loadedShaders.forEach(builder::attachShader);
             int i = 0;
-            for (var attr : options.pass().vertexType().getVertexFormat().getAttributes()) {
+            for (var attr : ChunkVertexLayout.requireAttributes(options.pass().vertexType().getLayout()).getAttributes()) {
                 builder.bindAttribute(attr.getName(), i++);
             }
             if (!this.enableLegacyGLPatches) {
