@@ -99,6 +99,23 @@ public final class VertexFetchGenerator {
             throw new IllegalArgumentException("Unsupported vertex input type " + name);
         }
 
+        /**
+         * {@return GLSL converting a value of type {@code from} to this type, the way attribute fetch would}
+         */
+        public String adapt(String expression, GlslType from) {
+            if (this.equals(from)) {
+                return expression;
+            }
+
+            var out = new StringBuilder(this.toString()).append('(').append(expression);
+
+            for (int i = from.count; i < this.count; i++) {
+                out.append(", ").append(i == 3 ? this.scalar.one : this.scalar.zero);
+            }
+
+            return out.append(')').toString();
+        }
+
         @Override
         public String toString() {
             return this.count == 1 ? this.scalar.name : this.scalar.vectorPrefix + "vec" + this.count;

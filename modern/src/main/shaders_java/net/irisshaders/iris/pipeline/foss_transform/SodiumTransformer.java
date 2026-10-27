@@ -29,6 +29,7 @@ public class SodiumTransformer {
 
             translationUnit.replaceExpression("textureMatrix", "mat4(1.0f)");
             replaceMidTexCoord(translationUnit, XHFPModelVertexType.MID_TEX_SCALE);
+            replaceMidBlock(translationUnit, parameters);
 
             injectVertInit(translationUnit, parameters);
         }
@@ -97,6 +98,8 @@ public class SodiumTransformer {
                     // _draw_translation replaced with Chunks[_draw_id].offset.xyz
                     "vec4 getVertexPosition() { return vec4(_vert_position + u_RegionOffset + _get_draw_translation(_draw_id), 1.0f); }");
             translationUnit.replaceExpression("gl_Vertex", "getVertexPosition()");
+
+            replaceMidBlock(translationUnit, parameters);
 
             // inject here so that _vert_position is available to the above. (injections
             // inject in reverse order if performed piece-wise but in correct order if

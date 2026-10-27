@@ -8,23 +8,33 @@ import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkVertexLayout
 import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkVertexType;
 
 /**
- * Like HFPModelVertexType, but extended to support Iris. The extensions aren't particularly efficient right now.
+ * Like HFPModelVertexType, but extended to support Iris.
  */
 public class XHFPModelVertexType implements ChunkVertexType {
     public static final ChunkVertexType BASE_VERTEX_TYPE = ChunkMeshFormats.VANILLA_LIKE;
 
-	public static final int STRIDE = 48;
-	public static final GlVertexFormat VERTEX_FORMAT = GlVertexFormat.builder(STRIDE)
-         // Exclude the rdh factor as shaders cannot use it
-		.addElements(ChunkVertexLayout.requireAttributes(BASE_VERTEX_TYPE.getLayout()).getAttributes().stream().filter(a -> !a.getName().equals("a_RdhFactor")).toList())
-		.addElement("mc_midTexCoord", GlVertexFormat.NEXT_ALIGNED_POINTER, GlVertexAttributeFormat.UNSIGNED_SHORT, 2, false, false)
-		.addElement("at_tangent", GlVertexFormat.NEXT_ALIGNED_POINTER, GlVertexAttributeFormat.BYTE, 4, true, false)
-		.addElement("iris_Normal", GlVertexFormat.NEXT_ALIGNED_POINTER, GlVertexAttributeFormat.BYTE, 3, true, false)
-		.addElement("mc_Entity", GlVertexFormat.NEXT_ALIGNED_POINTER, GlVertexAttributeFormat.SHORT, 2, false, false)
-		.addElement("at_midBlock", GlVertexFormat.NEXT_ALIGNED_POINTER, GlVertexAttributeFormat.BYTE, 4, false, false)
+	public static final int HEADER_STRIDE = 20;
+	public static final int VERTEX_STRIDE = 28;
+
+	/**
+	 * Packs the block's position within its section (4 bits per axis), whether {@code at_midBlock} has an offset
+	 * (bit 12), and the block's light emission (bits 16 to 23).
+	 */
+	public static final String BLOCK_INFO = "celeritas_BlockInfo";
+
+	public static final GlVertexFormat HEADER_FORMAT = GlVertexFormat.builder(HEADER_STRIDE)
+		.addElement("mc_midTexCoord", 0, GlVertexAttributeFormat.UNSIGNED_SHORT, 2, false, false)
+		.addElement("at_tangent", 4, GlVertexAttributeFormat.BYTE, 4, true, false)
+		.addElement("iris_Normal", 8, GlVertexAttributeFormat.BYTE, 3, true, false)
+		.addElement("mc_Entity", 12, GlVertexAttributeFormat.SHORT, 2, false, false)
+		.addElement(BLOCK_INFO, 16, GlVertexAttributeFormat.UNSIGNED_INT, 1, false, true)
 		.build();
 
-	public static final ChunkVertexLayout LAYOUT = ChunkVertexLayout.of(VERTEX_FORMAT);
+	public static final GlVertexFormat VERTEX_FORMAT = GlVertexFormat.builder(VERTEX_STRIDE)
+		.addElements(ChunkVertexLayout.requireAttributes(BASE_VERTEX_TYPE.getLayout()).getAttributes().stream().filter(a -> !a.getName().equals("a_RdhFactor")).toList())
+		.build();
+
+	public static final ChunkVertexLayout LAYOUT = ChunkVertexLayout.withHeader(VERTEX_FORMAT, HEADER_FORMAT, 4);
 
     private static final int TEXTURE_MAX_VALUE = 32768;
 

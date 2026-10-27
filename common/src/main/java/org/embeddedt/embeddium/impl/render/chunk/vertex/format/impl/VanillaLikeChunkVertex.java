@@ -58,6 +58,11 @@ public class VanillaLikeChunkVertex implements ChunkVertexType {
     }
 
     public static void writeVertex(long ptr, Material material, ChunkVertexEncoder.Vertex vertex, int sectionIndex) {
+        writeVertexWithoutRdhFactor(ptr, material, vertex, sectionIndex);
+        LWJGL.memPutInt(ptr + 28, vertex.rdhFactor);
+    }
+
+    public static void writeVertexWithoutRdhFactor(long ptr, Material material, ChunkVertexEncoder.Vertex vertex, int sectionIndex) {
         LWJGL.memPutFloat(ptr + 0, vertex.x);
         LWJGL.memPutFloat(ptr + 4, vertex.y);
         LWJGL.memPutFloat(ptr + 8, vertex.z);
@@ -65,7 +70,6 @@ public class VanillaLikeChunkVertex implements ChunkVertexType {
         LWJGL.memPutFloat(ptr + 16, encodeTexture(vertex.u));
         LWJGL.memPutFloat(ptr + 20, encodeTexture(vertex.v));
         LWJGL.memPutInt(ptr + 24, (encodeDrawParameters(material, sectionIndex) << 0) | (encodeLight(vertex.light) << 16));
-        LWJGL.memPutInt(ptr + 28, vertex.rdhFactor);
     }
 
     private static int encodeDrawParameters(Material material, int sectionIndex) {

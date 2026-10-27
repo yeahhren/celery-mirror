@@ -1,6 +1,7 @@
 package net.irisshaders.iris.pipeline.foss_transform;
 
 import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
+import net.irisshaders.iris.compat.sodium.impl.vertex_format.terrain_xhfp.XHFPModelVertexType;
 import net.irisshaders.iris.gl.blending.AlphaTest;
 import net.irisshaders.iris.pipeline.transform.Patch;
 import net.irisshaders.iris.pipeline.transform.parameter.Parameters;
@@ -358,6 +359,46 @@ public class ShaderTransformer {
 
         translationUnit.injectVariable("in vec2 mc_midTexCoord;"); //TODO why is this inserted oddly?
 
+    }
+
+    /**
+     * XHFP doesn't store {@code at_midBlock}: it is derived from the block's position within its section, which the vertex
+     * position is relative to, and stored in 1/64ths of a block with the block's light emission in {@code w}.
+     */
+    public static void replaceMidBlock(Transformer translationUnit, SodiumParameters parameters) {
+        if (!(parameters.vertexType instanceof XHFPModelVertexType)) {
+            return;
+        }
+
+        var declaredType = findInputType(translationUnit, "at_midBlock");
+
+        if (declaredType == null) {
+            return;
+        }
+
+        translationUnit.removeVariable("at_midBlock");
+        translationUnit.injectVariable(declaredType + " at_midBlock;");
+        translationUnit.injectFunction(String.join("\n",
+                "vec4 iris_ComputeMidBlock() {",
+                "    uint info = " + XHFPModelVertexType.BLOCK_INFO + ";",
+                "    vec3 block = vec3(uvec3(info, info >> 4u, info >> 8u) & uvec3(15u));",
+                "    vec3 offset = (info & 0x1000u) != 0u ? (block + 0.5 - _vert_position) * 64.0 : vec3(0.0);",
+                "    return vec4(offset, float((info >> 16u) & 0xFFu));",
+                "}"));
+        // Assigned in main, after _vert_init has provided _vert_position
+        translationUnit.prependMain("at_midBlock = " + declaredType.adapt("iris_ComputeMidBlock()", VertexFetchGenerator.GlslType.parse("vec4")) + ";");
+    }
+
+    private static VertexFetchGenerator.GlslType findInputType(Transformer translationUnit, String name) {
+        for (int qualifier : new int[] { GLSLLexer.IN, GLSLLexer.ATTRIBUTE }) {
+            var declaration = translationUnit.findQualifiers(qualifier).get(name);
+
+            if (declaration != null) {
+                return VertexFetchGenerator.GlslType.parse(declaration.fully_specified_type().type_specifier().getText());
+            }
+        }
+
+        return null;
     }
 
     public static void addIfNotExists(Transformer translationUnit, String name, String code) {

@@ -125,6 +125,16 @@ class VertexFetchGeneratorTest {
     }
 
     @Test
+    void adaptsValuesLikeAttributeFetch() {
+        var vec4 = VertexFetchGenerator.GlslType.parse("vec4");
+
+        assertEquals("x", vec4.adapt("x", vec4));
+        assertEquals("vec3(x)", VertexFetchGenerator.GlslType.parse("vec3").adapt("x", vec4));
+        assertEquals("vec4(x, 0.0, 1.0)", vec4.adapt("x", VertexFetchGenerator.GlslType.parse("vec2")));
+        assertEquals("ivec4(x, 1)", VertexFetchGenerator.GlslType.parse("ivec4").adapt("x", VertexFetchGenerator.GlslType.parse("vec3")));
+    }
+
+    @Test
     void parsesOnlyScalarAndVectorTypes() {
         assertEquals(new VertexFetchGenerator.GlslType(VertexFetchGenerator.ScalarType.UINT, 3), VertexFetchGenerator.GlslType.parse("uvec3"));
         assertEquals(new VertexFetchGenerator.GlslType(VertexFetchGenerator.ScalarType.INT, 1), VertexFetchGenerator.GlslType.parse("int"));
