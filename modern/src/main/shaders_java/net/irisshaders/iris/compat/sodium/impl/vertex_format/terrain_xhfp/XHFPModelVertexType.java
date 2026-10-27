@@ -13,7 +13,7 @@ import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkVertexType;
 public class XHFPModelVertexType implements ChunkVertexType {
     public static final ChunkVertexType BASE_VERTEX_TYPE = ChunkMeshFormats.VANILLA_LIKE;
 
-	public static final int HEADER_STRIDE = 20;
+	public static final int HEADER_STRIDE = 8;
 	public static final int VERTEX_STRIDE = 28;
 
 	/**
@@ -23,11 +23,8 @@ public class XHFPModelVertexType implements ChunkVertexType {
 	public static final String BLOCK_INFO = "celeritas_BlockInfo";
 
 	public static final GlVertexFormat HEADER_FORMAT = GlVertexFormat.builder(HEADER_STRIDE)
-		.addElement("mc_midTexCoord", 0, GlVertexAttributeFormat.UNSIGNED_SHORT, 2, false, false)
-		.addElement("at_tangent", 4, GlVertexAttributeFormat.BYTE, 4, true, false)
-		.addElement("iris_Normal", 8, GlVertexAttributeFormat.BYTE, 3, true, false)
-		.addElement("mc_Entity", 12, GlVertexAttributeFormat.SHORT, 2, false, false)
-		.addElement(BLOCK_INFO, 16, GlVertexAttributeFormat.UNSIGNED_INT, 1, false, true)
+		.addElement("mc_Entity", 0, GlVertexAttributeFormat.SHORT, 2, false, false)
+		.addElement(BLOCK_INFO, 4, GlVertexAttributeFormat.UNSIGNED_INT, 1, false, true)
 		.build();
 
 	public static final GlVertexFormat VERTEX_FORMAT = GlVertexFormat.builder(VERTEX_STRIDE)
@@ -35,16 +32,6 @@ public class XHFPModelVertexType implements ChunkVertexType {
 		.build();
 
 	public static final ChunkVertexLayout LAYOUT = ChunkVertexLayout.withHeader(VERTEX_FORMAT, HEADER_FORMAT, 4);
-
-    private static final int TEXTURE_MAX_VALUE = 32768;
-
-    public static final float MID_TEX_SCALE = 1.0f / TEXTURE_MAX_VALUE;
-
-    public static int encodeTexture(float u, float v) {
-        return ((Math.round(u * TEXTURE_MAX_VALUE) & 0xFFFF) << 0) |
-                ((Math.round(v * TEXTURE_MAX_VALUE) & 0xFFFF) << 16);
-    }
-
 
     @Override
 	public float getTextureScale() {

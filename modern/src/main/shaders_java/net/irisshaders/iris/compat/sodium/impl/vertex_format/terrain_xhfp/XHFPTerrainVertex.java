@@ -15,11 +15,8 @@ import org.embeddedt.embeddium.impl.modern.render.chunk.compile.pipeline.BlockRe
 import org.embeddedt.embeddium.impl.render.chunk.terrain.material.Material;
 import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkVertexEncoder;
 import org.embeddedt.embeddium.impl.render.chunk.vertex.format.impl.VanillaLikeChunkVertex;
-import net.irisshaders.iris.vertices.NormI8;
-import net.irisshaders.iris.vertices.NormalHelper;
 import org.embeddedt.embeddium.impl.render.texture.TextureAtlasExtended;
 import org.jetbrains.annotations.Nullable;
-import org.joml.Vector3f;
 import org.lwjgl.system.MemoryUtil;
 import org.taumc.celeritas.shaders.CeleritasShaders;
 
@@ -31,8 +28,6 @@ import static net.irisshaders.iris.compat.sodium.impl.vertex_format.terrain_xhfp
 
 public class XHFPTerrainVertex implements ChunkVertexEncoder, ContextAwareChunkVertexEncoder {
 
-	private final QuadViewTerrain.QuadViewTerrainUnsafe quad = new QuadViewTerrain.QuadViewTerrainUnsafe();
-	private final Vector3f normal = new Vector3f();
 
 
     private static final BlockState AIR = Blocks.AIR.defaultBlockState();
@@ -54,10 +49,7 @@ public class XHFPTerrainVertex implements ChunkVertexEncoder, ContextAwareChunkV
 
     private final FallbackTextureMaterials fallbackMaterials = WorldRenderingSettings.INSTANCE.getFallbackTextureMaterialMapping();
 
-    private static final int MID_TEX_OFFSET = XHFPModelVertexType.HEADER_FORMAT.getAttribute("mc_midTexCoord").getPointer();
     private static final int MC_ENTITY_OFFSET = XHFPModelVertexType.HEADER_FORMAT.getAttribute("mc_Entity").getPointer();
-    private static final int NORMAL_OFFSET = XHFPModelVertexType.HEADER_FORMAT.getAttribute("iris_Normal").getPointer();
-    private static final int TANGENT_OFFSET = XHFPModelVertexType.HEADER_FORMAT.getAttribute("at_tangent").getPointer();
     private static final int BLOCK_INFO_OFFSET = XHFPModelVertexType.HEADER_FORMAT.getAttribute(XHFPModelVertexType.BLOCK_INFO).getPointer();
 
     private static final ClassValue<AtomicBoolean> GET_APPEARANCE_CRASHED = new ClassValue<>() {
@@ -163,8 +155,6 @@ public class XHFPTerrainVertex implements ChunkVertexEncoder, ContextAwareChunkV
 		float midU = uSum / vertices.length;
 		float midV = vSum / vertices.length;
 
-		MemoryUtil.memPutInt(ptr + MID_TEX_OFFSET, XHFPModelVertexType.encodeTexture(midU, midV));
-
 		short blockId = this.blockId;
 
 		if (blockId == -1 && fallbackMaterials != null) {
@@ -185,14 +175,6 @@ public class XHFPTerrainVertex implements ChunkVertexEncoder, ContextAwareChunkV
 				| ((localPosZ & 15) << 8)
 				| (ignoreMidBlock ? 0 : 1 << 12)
 				| ((lightValue & 0xFF) << 16));
-
-		// Implementation based on the algorithm found here:
-		// https://github.com/IrisShaders/ShaderDoc/blob/master/vertex-format-extensions.md#surface-normal-vector
-		quad.setup(vertexPtr - VERTEX_STRIDE, VERTEX_STRIDE);
-		NormalHelper.computeFaceNormal(normal, quad);
-
-		MemoryUtil.memPutInt(ptr + NORMAL_OFFSET, NormI8.pack(normal));
-		MemoryUtil.memPutInt(ptr + TANGENT_OFFSET, NormalHelper.computeTangent(normal.x, normal.y, normal.z, quad));
 
 		return vertexPtr;
 	}

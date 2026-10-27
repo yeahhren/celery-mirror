@@ -15,6 +15,7 @@ import org.embeddedt.embeddium.impl.render.chunk.compile.sorting.QuadPrimitiveTy
 import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkMeshFormats;
 import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkVertexLayout;
 import org.embeddedt.embeddium.impl.render.chunk.vertex.format.VertexFetchGenerator;
+import org.embeddedt.embeddium.impl.render.chunk.vertex.format.VertexFetchMode;
 import org.embeddedt.embeddium.impl.render.shader.ShaderLoader;
 import org.taumc.glsl.ShaderParser;
 import org.taumc.glsl.ShaderPrinter;
@@ -295,7 +296,10 @@ public class ShaderTransformer {
                 QuadPrimitiveType.TRIANGULATED.getVerticesPerPrimitive(), parameters.vertexFetchMode, false, vertexInputTypes);
         String chunkVertexHeader = org.embeddedt.embeddium.impl.gl.shader.ShaderParser.parseShader(ShaderLoader.getShaderSource("sodium:include/chunk_vertex.glsl"), ShaderLoader.sourceProvider(generatedSources),
                 ShaderConstants.builder().addAll(defines).build());
-        return "\n\n" + chunkVertexHeader + "\n\n";
+        String quadInputFunctions = parameters.vertexFetchMode == VertexFetchMode.PULLED
+                ? String.join("\n\n", QUAD_INPUT_FUNCTIONS) + "\n\n"
+                : "";
+        return "\n\n" + chunkVertexHeader + "\n\n" + quadInputFunctions;
     }
 
     private static void patchVanillaCore(Transformer translationUnit, VanillaParameters parameters) {
@@ -319,46 +323,6 @@ public class ShaderTransformer {
             translationUnit.rename("gl_MultiTexCoord3", "mc_midTexCoord");
             translationUnit.injectVariable("attribute vec4 mc_midTexCoord;");
         }
-    }
-
-    public static void replaceMidTexCoord(Transformer translationUnit, float textureScale) {
-        int type = translationUnit.findType("mc_midTexCoord");
-        if (type != 0) {
-            translationUnit.removeVariable("mc_midTexCoord");
-        }
-        translationUnit.replaceExpression("mc_midTexCoord", "iris_MidTex");
-
-        String declaration;
-        String value;
-
-        switch (type) {
-            case GLSLLexer.FLOAT -> {
-                declaration = "float iris_MidTex;";
-                value = "(mc_midTexCoord.x * " + textureScale + ")";
-            }
-            case GLSLLexer.VEC2 -> {
-                declaration = "vec2 iris_MidTex;";
-                value = "(mc_midTexCoord.xy * " + textureScale + ")";
-            }
-            case GLSLLexer.VEC3 -> {
-                declaration = "vec3 iris_MidTex;";
-                value = "vec3(mc_midTexCoord.xy * " + textureScale + ", 0.0)";
-            }
-            case GLSLLexer.VEC4 -> {
-                declaration = "vec4 iris_MidTex;";
-                value = "vec4(mc_midTexCoord.xy * " + textureScale + ", 0.0, 1.0)";
-            }
-            default -> {
-                return;
-            }
-        }
-
-        // Assigned in main rather than initialized, since pulled vertex data is only available once _vert_init has run
-        translationUnit.injectVariable(declaration);
-        translationUnit.prependMain("iris_MidTex = " + value + ";");
-
-        translationUnit.injectVariable("in vec2 mc_midTexCoord;"); //TODO why is this inserted oddly?
-
     }
 
     /**
@@ -387,6 +351,92 @@ public class ShaderTransformer {
                 "}"));
         // Assigned in main, after _vert_init has provided _vert_position
         translationUnit.prependMain("at_midBlock = " + declaredType.adapt("iris_ComputeMidBlock()", VertexFetchGenerator.GlslType.parse("vec4")) + ";");
+    }
+
+    /**
+     * Inputs that are constant across a quad and that pulled formats can compute from its corners, with the GLSL
+     * computing each.
+     */
+    private static final Map<String, Map.Entry<VertexFetchGenerator.GlslType, String>> QUAD_INPUTS = Map.of(
+            "iris_Normal", Map.entry(VertexFetchGenerator.GlslType.parse("vec3"), "iris_ComputeFaceNormal()"),
+            "at_tangent", Map.entry(VertexFetchGenerator.GlslType.parse("vec4"), "iris_ComputeTangent()"),
+            "mc_midTexCoord", Map.entry(VertexFetchGenerator.GlslType.parse("vec2"), "iris_ComputeMidTexCoord()"));
+
+    /**
+     * Mirror NormalHelper#computeFaceNormal and NormalHelper#computeTangent, including leaving zero-length vectors as they
+     * are. Ordered so each function follows the ones it calls, which is why they go in the header rather than being
+     * injected: the transformer doesn't keep injected functions in order.
+     */
+    private static final List<String> QUAD_INPUT_FUNCTIONS = List.of(
+            String.join("\n",
+                    "vec3 iris_NormalizeOrZero(vec3 v) {",
+                    "    float lengthSquared = dot(v, v);",
+                    "    return lengthSquared == 0.0 ? v : v * inversesqrt(lengthSquared);",
+                    "}"),
+            String.join("\n",
+                    "vec3 iris_ComputeFaceNormal() {",
+                    "    vec3 p0 = _vert_corner_position(0);",
+                    "    vec3 p1 = _vert_corner_position(1);",
+                    "    vec3 p2 = _vert_corner_position(2);",
+                    "    vec3 p3 = _vert_corner_position(3);",
+                    "    return iris_NormalizeOrZero(cross(p2 - p0, p3 - p1));",
+                    "}"),
+            String.join("\n",
+                    "vec4 iris_ComputeTangent() {",
+                    "    vec3 normal = iris_ComputeFaceNormal();",
+                    "    vec3 p0 = _vert_corner_position(0);",
+                    "    vec2 t0 = _vert_corner_tex_coord(0);",
+                    "    vec3 edge1 = _vert_corner_position(1) - p0;",
+                    "    vec3 edge2 = _vert_corner_position(2) - p0;",
+                    "    vec2 delta1 = _vert_corner_tex_coord(1) - t0;",
+                    "    vec2 delta2 = _vert_corner_tex_coord(2) - t0;",
+                    "    float denom = delta1.x * delta2.y - delta2.x * delta1.y;",
+                    "    float f = denom == 0.0 ? 1.0 : 1.0 / denom;",
+                    "    vec3 tangent = iris_NormalizeOrZero(f * (delta2.y * edge1 - delta1.y * edge2));",
+                    "    vec3 bitangent = iris_NormalizeOrZero(f * (-delta2.x * edge1 + delta1.x * edge2));",
+                    "    return vec4(tangent, dot(bitangent, cross(tangent, normal)) < 0.0 ? -1.0 : 1.0);",
+                    "}"),
+            String.join("\n",
+                    "vec2 iris_ComputeMidTexCoord() {",
+                    "    vec2 sum = _vert_corner_tex_coord(0) + _vert_corner_tex_coord(1) + _vert_corner_tex_coord(2) + _vert_corner_tex_coord(3);",
+                    "    return sum * 0.25;",
+                    "}"));
+
+    /**
+     * Pulled formats can read every corner of a quad, so inputs that are constant across it are computed rather than
+     * stored when the layout lacks them. Must run after {@link #patchMultiTexCoord3}, which can declare
+     * {@code mc_midTexCoord}, and before {@code _vert_init()} is prepended to main.
+     */
+    public static void replaceQuadInputs(Transformer translationUnit, SodiumParameters parameters) {
+        if (parameters.vertexFetchMode != VertexFetchMode.PULLED) {
+            return;
+        }
+
+        var layout = parameters.vertexType.getLayout();
+        Set<String> storedNames = new HashSet<>();
+        layout.vertex().getAttributes().forEach(attribute -> storedNames.add(attribute.getName()));
+
+        if (layout.header() != null) {
+            layout.header().format().getAttributes().forEach(attribute -> storedNames.add(attribute.getName()));
+        }
+
+        for (var entry : QUAD_INPUTS.entrySet()) {
+            String name = entry.getKey();
+
+            if (storedNames.contains(name)) {
+                continue;
+            }
+
+            var declaredType = findInputType(translationUnit, name);
+
+            if (declaredType == null) {
+                continue;
+            }
+
+            translationUnit.removeVariable(name);
+            translationUnit.injectVariable(declaredType + " " + name + ";");
+            translationUnit.prependMain(name + " = " + declaredType.adapt(entry.getValue().getValue(), entry.getValue().getKey()) + ";");
+        }
     }
 
     private static VertexFetchGenerator.GlslType findInputType(Transformer translationUnit, String name) {
