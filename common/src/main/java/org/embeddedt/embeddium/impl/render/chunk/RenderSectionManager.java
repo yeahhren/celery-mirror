@@ -120,6 +120,8 @@ public abstract class RenderSectionManager {
 
     private boolean blockingResultsPending;
 
+    private int currentFrame;
+
     // Shared by every section (one allocation, not one per section); installed on each RenderSection so its
     // packedMetadata changes fan out to the list manager mirror(s).
     private final RenderSection.MetadataSink metadataSink = this::pushSectionMetadata;
@@ -576,6 +578,7 @@ public abstract class RenderSectionManager {
         // in-flight target.
         if (!this.isInShadowPass()) {
             this.builder.tickSchedulingBudget(this.jobMetricsTracker);
+            this.currentFrame++;
         }
 
         this.promoteInterimRebuildList();
@@ -809,7 +812,7 @@ public abstract class RenderSectionManager {
     private void submitRebuildTasks(ChunkJobCollector collector, ChunkUpdateType type) {
         var queue = this.getCurrentRenderListManager().getRebuildLists().byUpdateType().get(type);
 
-        int frame = this.getCurrentRenderListManager().getLastUpdatedFrame();
+        int frame = this.currentFrame;
 
         int cameraX = (int) Math.floor(this.cameraPosition.x);
         int cameraY = (int) Math.floor(this.cameraPosition.y);
