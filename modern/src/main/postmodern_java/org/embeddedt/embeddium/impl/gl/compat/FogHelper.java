@@ -2,6 +2,7 @@ package org.embeddedt.embeddium.impl.gl.compat;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.fog.FogData;
+import org.embeddedt.embeddium.impl.Celeritas;
 import org.embeddedt.embeddium.impl.gl.shader.ShaderBindingContext;
 import org.embeddedt.embeddium.impl.gl.shader.uniform.GlUniformFloat;
 import org.embeddedt.embeddium.impl.gl.shader.uniform.GlUniformFloat4v;
@@ -51,8 +52,13 @@ public class FogHelper implements FogService {
     }
 
     @Override
-    public ChunkShaderComponent.Factory<?> getFogMode() {
+    public ChunkShaderComponent.Factory<?> getBaseFogMode() {
         return PostmodernFogComponent.FACTORY;
+    }
+
+    @Override
+    public boolean useSkyFog() {
+        return Celeritas.options().quality.useSkyFog;
     }
 
     private static class PostmodernFogComponent implements ChunkShaderComponent {

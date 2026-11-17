@@ -8,6 +8,7 @@ import org.embeddedt.embeddium.impl.render.chunk.ChunkRenderMatrices;
 import org.embeddedt.embeddium.impl.render.chunk.RenderPassConfiguration;
 import org.embeddedt.embeddium.impl.render.chunk.RenderSectionManager;
 import org.embeddedt.embeddium.impl.render.chunk.data.MinecraftBuiltRenderSectionData;
+import org.embeddedt.embeddium.impl.render.chunk.fog.SkyFog;
 import org.embeddedt.embeddium.impl.render.chunk.lists.ChunkRenderList;
 import org.embeddedt.embeddium.impl.render.chunk.lists.SortedRenderLists;
 import org.embeddedt.embeddium.impl.render.chunk.map.ChunkTracker;
@@ -18,9 +19,12 @@ import org.embeddedt.embeddium.impl.render.viewport.Viewport;
 import org.embeddedt.embeddium.impl.util.*;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.taumc.celeritas.lwjgl.GL11;
 
 import java.util.*;
 import java.util.function.Consumer;
+
+import static org.taumc.celeritas.lwjgl.LWJGLServiceProvider.LWJGL;
 
 /**
  * Provides an extension to a game's regular world renderer.
@@ -64,6 +68,8 @@ public abstract class SimpleWorldRenderer<WORLD, SECTIONMANAGER extends RenderSe
     }
 
     protected void unloadWorld() {
+        SkyFog.delete();
+
         if (this.renderSectionManager != null) {
             this.renderSectionManager.destroy();
             this.renderSectionManager = null;
@@ -113,6 +119,7 @@ public abstract class SimpleWorldRenderer<WORLD, SECTIONMANAGER extends RenderSe
                              @Deprecated(forRemoval = true) int frame,
                              boolean spectator,
                              boolean updateChunksImmediately) {
+        SkyFog.invalidate();
         NativeBuffer.reclaim(false);
 
         // When a shadow pass preceded this one, it joined the previous frame's searches, applied the chunk events
@@ -209,6 +216,10 @@ public abstract class SimpleWorldRenderer<WORLD, SECTIONMANAGER extends RenderSe
      * Performs a render pass for the given {@link LAYER} and draws all visible chunks for it.
      */
     public void drawChunkLayer(LAYER renderLayer, double x, double y, double z) {
+        if (!SkyFog.isCaptured() && SkyFog.isEnabled(this.renderSectionManager.getFogService())) {
+            this.captureSkyFog();
+        }
+
         ChunkRenderMatrices matrices = createChunkRenderMatrices();
 
         Collection<TerrainRenderPass> passes = this.renderSectionManager.getRenderPassConfiguration().vanillaRenderStages().get(renderLayer);
@@ -220,6 +231,12 @@ public abstract class SimpleWorldRenderer<WORLD, SECTIONMANAGER extends RenderSe
                 this.renderSectionManager.renderLayer(matrices, pass, occlusionCamera, realCamera);
             }
         }
+    }
+
+    protected void captureSkyFog() {
+        int[] viewport = new int[4];
+        LWJGL.glGetIntegerv(GL11.GL_VIEWPORT, viewport);
+        SkyFog.capture(viewport[2], viewport[3]);
     }
 
     public void reload() {

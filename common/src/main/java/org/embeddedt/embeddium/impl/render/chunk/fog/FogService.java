@@ -14,5 +14,22 @@ public interface FogService {
     int getFogShapeIndex();
     float getFogCutoff();
     float[] getFogColor();
-    ChunkShaderComponent.Factory<?> getFogMode();
+
+    ChunkShaderComponent.Factory<?> getBaseFogMode();
+
+    default ChunkShaderComponent.Factory<?> getFogMode() {
+        return SkyFog.select(this.getBaseFogMode());
+    }
+
+    default boolean useSkyFog() {
+        return false;
+    }
+
+    default float getSkyFogEdgeStart() {
+        return this.getFogStart();
+    }
+
+    default float getSkyFogEdgeEnd() {
+        return this.getFogEnd();
+    }
 }

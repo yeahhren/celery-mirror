@@ -4,6 +4,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.EntityRenderer;
 import net.minecraft.client.renderer.GlStateManager;
 import org.embeddedt.embeddium.impl.render.chunk.fog.FogService;
+import org.taumc.celeritas.CeleritasVintage;
 import org.embeddedt.embeddium.impl.render.chunk.shader.ChunkFogMode;
 
 public class GLStateManagerFogService implements FogService {
@@ -41,10 +42,25 @@ public class GLStateManagerFogService implements FogService {
     }
 
     @Override
-    public ChunkFogMode getFogMode() {
+    public ChunkFogMode getBaseFogMode() {
         if (!GlStateManager.fogState.fog.currentState) {
             return ChunkFogMode.NONE;
         }
         return ChunkFogMode.fromGLMode(GlStateManager.fogState.mode);
+    }
+
+    @Override
+    public boolean useSkyFog() {
+        return CeleritasVintage.options().quality.useSkyFog;
+    }
+
+    @Override
+    public float getSkyFogEdgeStart() {
+        return this.getSkyFogEdgeEnd() * 0.75F;
+    }
+
+    @Override
+    public float getSkyFogEdgeEnd() {
+        return Minecraft.getMinecraft().gameSettings.renderDistanceChunks * 16.0F;
     }
 }

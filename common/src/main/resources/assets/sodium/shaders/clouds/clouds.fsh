@@ -4,9 +4,6 @@
 
 uniform mat4 ProjMat;
 uniform vec4 ColorModulator;
-uniform vec4 FogColor;
-uniform float FogStart;
-uniform float FogEnd;
 
 in vec4 vertexColor;
 in float vertexDistance;
@@ -21,6 +18,6 @@ void main() {
         discard;
     }
 
-    fragColor = _linearFog(color, vertexDistance, FogColor, FogStart, FogEnd);
+    fragColor = _linearFog(color, vertexDistance, u_FogColor, u_FogStart, u_FogEnd);
 }
 

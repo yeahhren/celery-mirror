@@ -40,7 +40,7 @@ public class GLStateManagerFogService implements FogService {
     }
 
     @Override
-    public ChunkFogMode getFogMode() {
+    public ChunkFogMode getBaseFogMode() {
         if (!GL11.glGetBoolean(GL11.GL_FOG)) {
             return ChunkFogMode.NONE;
         }

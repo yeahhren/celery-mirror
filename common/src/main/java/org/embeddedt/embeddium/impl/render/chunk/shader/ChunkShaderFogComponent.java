@@ -81,7 +81,7 @@ public abstract class ChunkShaderFogComponent implements ChunkShaderComponent {
             super(environment.fogService());
 
             this.uFogColor = context.bindUniform("u_FogColor", GlUniformFloat4v::new);
-            this.uFogShape = context.bindUniform("u_FogShape", GlUniformInt::new);
+            this.uFogShape = context.bindUniformIfPresent("u_FogShape", GlUniformInt::new);
             this.uFogStart = context.bindUniform("u_FogStart", GlUniformFloat::new);
             this.uFogEnd = context.bindUniform("u_FogEnd", GlUniformFloat::new);
         }
@@ -89,7 +89,9 @@ public abstract class ChunkShaderFogComponent implements ChunkShaderComponent {
         @Override
         public void setup() {
             this.uFogColor.set(this.fogService.getFogColor());
-            this.uFogShape.set(this.fogService.getFogShapeIndex());
+            if (this.uFogShape != null) {
+                this.uFogShape.set(this.fogService.getFogShapeIndex());
+            }
 
             this.uFogStart.set(this.fogService.getFogStart());
             this.uFogEnd.set(this.fogService.getFogEnd());

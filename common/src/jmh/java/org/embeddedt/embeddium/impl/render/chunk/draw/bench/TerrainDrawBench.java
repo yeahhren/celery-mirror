@@ -87,7 +87,7 @@ public class TerrainDrawBench {
         }
 
         @Override
-        public ChunkShaderComponent.Factory<?> getFogMode() {
+        public ChunkShaderComponent.Factory<?> getBaseFogMode() {
             return ChunkFogMode.NONE;
         }
     };

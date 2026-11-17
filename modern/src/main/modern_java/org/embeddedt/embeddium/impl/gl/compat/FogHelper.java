@@ -2,6 +2,8 @@ package org.embeddedt.embeddium.impl.gl.compat;
 
 //? if >=1.17
 import com.mojang.blaze3d.systems.RenderSystem;
+import net.minecraft.client.Minecraft;
+import org.embeddedt.embeddium.impl.Celeritas;
 import org.embeddedt.embeddium.impl.render.chunk.fog.FogService;
 import org.lwjgl.opengl.GL20;
 
@@ -78,7 +80,7 @@ public class FogHelper implements FogService {
         //?}
     }
 
-    public ChunkFogMode getFogMode() {
+    public ChunkFogMode getBaseFogMode() {
         //? if <1.17 {
         /*int mode = GlStateManager.FOG.mode;
 
@@ -97,5 +99,30 @@ public class FogHelper implements FogService {
         }
         *///?} else
         return ChunkFogMode.SMOOTH;
+    }
+
+    @Override
+    public boolean useSkyFog() {
+        return Celeritas.options().quality.useSkyFog;
+    }
+
+    @Override
+    public float getSkyFogEdgeStart() {
+        float end = this.getSkyFogEdgeEnd();
+        //? if >=1.18 {
+        return end - Mth.clamp(end / 10.0F, 4.0F, 64.0F);
+        //?} else {
+        /*return end * 0.75F;
+        *///?}
+    }
+
+    @Override
+    public float getSkyFogEdgeEnd() {
+        float renderDistance = Minecraft.getInstance().gameRenderer.getRenderDistance();
+        //? if >=1.18 {
+        return Math.max(renderDistance, 32.0F);
+        //?} else {
+        /*return Math.max(renderDistance - 16.0F, 32.0F);
+        *///?}
     }
 }
