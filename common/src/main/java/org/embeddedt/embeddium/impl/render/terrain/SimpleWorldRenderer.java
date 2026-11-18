@@ -216,8 +216,12 @@ public abstract class SimpleWorldRenderer<WORLD, SECTIONMANAGER extends RenderSe
      * Performs a render pass for the given {@link LAYER} and draws all visible chunks for it.
      */
     public void drawChunkLayer(LAYER renderLayer, double x, double y, double z) {
-        if (!SkyFog.isCaptured() && SkyFog.isEnabled(this.renderSectionManager.getFogService())) {
-            this.captureSkyFog();
+        if (!SkyFog.isCaptured()) {
+            if (SkyFog.isEnabled(this.renderSectionManager.getFogService())) {
+                this.captureSkyFog();
+            } else {
+                SkyFog.delete();
+            }
         }
 
         ChunkRenderMatrices matrices = createChunkRenderMatrices();

@@ -28,12 +28,12 @@ uniform sampler2D u_SkyTex;
 uniform float u_SkyFogEdgeStart;
 uniform float u_SkyFogEdgeEnd;
 
-#ifdef LEGACY
-#define texelFetch texelFetch2D
-#endif
-
 vec3 _skyColor() {
+#ifdef LEGACY
+    return texelFetch2D(u_SkyTex, ivec2(gl_FragCoord.xy), 0).rgb;
+#else
     return texelFetch(u_SkyTex, ivec2(gl_FragCoord.xy), 0).rgb;
+#endif
 }
 #endif
 
@@ -59,6 +59,8 @@ vec3 _fogBackground(vec4 fogColor) {
 #endif
 }
 
+// environment: fog from the surroundings (water, weather, blindness), which fades toward the fog color.
+// edge: fog hiding the render distance limit, which with sky fog fades toward the sky behind the fragment.
 vec4 _blendFog(vec4 fragColor, float environment, float edge, vec4 fogColor) {
     float fogValue = max(environment, edge);
 
@@ -66,15 +68,20 @@ vec4 _blendFog(vec4 fragColor, float environment, float edge, vec4 fogColor) {
         return fragColor;
     }
 
-#ifdef CELERITAS_SKY_FOG
-    vec3 target = mix(fogColor.rgb, _skyColor(), max(edge / fogValue, smoothstep(0.9, 1.0, environment)));
-#else
     vec3 target = fogColor.rgb;
+
+#ifdef CELERITAS_SKY_FOG
+    // The dominant fog picks the color. Nearly opaque environmental fog also turns into the sky, so that fully
+    // fogged terrain matches the background.
+    float skyWeight = edge >= environment ? 1.0 : edge / environment;
+    skyWeight = max(skyWeight, smoothstep(0.9, 1.0, environment));
+    target = mix(target, _skyColor(), skyWeight);
 #endif
 
     return vec4(mix(fragColor.rgb, target, fogValue * fogColor.a), fragColor.a);
 }
 
+// Single-range fog. With sky fog, the render distance edge comes from u_SkyFogEdge* and fades into the sky separately.
 vec4 _linearFog(vec4 fragColor, float fragDistance, vec4 fogColor, float fogStart, float fogEnd) {
 #ifdef USE_FOG
     float environment = _linearFogValue(fragDistance, fogStart, fogEnd);

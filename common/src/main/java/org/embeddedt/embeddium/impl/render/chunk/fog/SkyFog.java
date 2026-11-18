@@ -18,6 +18,7 @@ import java.util.Map;
 import static org.taumc.celeritas.lwjgl.LWJGLServiceProvider.LWJGL;
 
 public final class SkyFog {
+    // The capture leaves the sky texture bound here for the rest of the frame, so nothing else may use this unit.
     public static final int TEXTURE_UNIT = 14;
 
     private static final Map<ChunkShaderComponent.Factory<?>, Variant> VARIANTS = new IdentityHashMap<>();
@@ -41,7 +42,13 @@ public final class SkyFog {
     }
 
     public static void capture(int width, int height) {
-        int previous = bind();
+        if (texture == 0) {
+            texture = LWJGL.glGenTextures();
+        }
+
+        int previous = LWJGL.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
+        LWJGL.glActiveTexture(GL13.GL_TEXTURE0 + TEXTURE_UNIT);
+        LWJGL.glBindTexture(GL11.GL_TEXTURE_2D, texture);
 
         if (SkyFog.width != width || SkyFog.height != height) {
             SkyFog.width = width;
@@ -82,17 +89,6 @@ public final class SkyFog {
         captured = false;
     }
 
-    private static int bind() {
-        if (texture == 0) {
-            texture = LWJGL.glGenTextures();
-        }
-
-        int previous = LWJGL.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
-        LWJGL.glActiveTexture(GL13.GL_TEXTURE0 + TEXTURE_UNIT);
-        LWJGL.glBindTexture(GL11.GL_TEXTURE_2D, texture);
-        return previous;
-    }
-
     private static final class Variant implements ChunkShaderComponent.Factory<ChunkShaderComponent> {
         private final ChunkShaderComponent.Factory<?> fog;
         private final List<String> defines;
@@ -116,11 +112,13 @@ public final class SkyFog {
 
                 if (sampler != null) {
                     sampler.setInt(TEXTURE_UNIT);
-                    LWJGL.glActiveTexture(bind());
                 }
 
                 if (edgeStart != null) {
                     edgeStart.setFloat(fogService.getSkyFogEdgeStart());
+                }
+
+                if (edgeEnd != null) {
                     edgeEnd.setFloat(fogService.getSkyFogEdgeEnd());
                 }
             };
