@@ -34,13 +34,7 @@ public class ShaderLoader {
      * resolve to the given source instead of the classpath.
      */
     public static GlShader loadShader(ShaderType type, String name, ShaderConstants constants, Map<String, String> generatedSources) {
-        String source = ShaderParser.parseShader(getShaderSource(name), sourceProvider(generatedSources), constants);
-        return new GlShader(type, name, downgradeIfNeeded(type, defineStage(type, source)));
-    }
-
-    private static String defineStage(ShaderType type, String source) {
-        int lineEnd = source.indexOf('\n') + 1;
-        return source.substring(0, lineEnd) + "#define " + type.stageDefine + "\n" + source.substring(lineEnd);
+        return new GlShader(type, name, downgradeIfNeeded(type, ShaderParser.parseShader(getShaderSource(name), sourceProvider(generatedSources), constants.with(type.stageDefine))));
     }
 
     public static Function<String, String> sourceProvider(Map<String, String> generatedSources) {
