@@ -56,14 +56,6 @@ public final class SkyTextureCopy {
         this.valid = true;
     }
 
-    public void bind() {
-        if (!this.valid) {
-            return;
-        }
-
-        this.glState.bindTexture(DefaultChunkRenderer.SKY_TEXTURE_UNIT, GL11.GL_TEXTURE_2D, this.texture);
-    }
-
     public void delete() {
         if (this.texture != 0) {
             LWJGL.glDeleteTextures(this.texture);

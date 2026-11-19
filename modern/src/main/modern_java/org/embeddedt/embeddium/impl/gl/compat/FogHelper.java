@@ -124,10 +124,6 @@ public class FogHelper implements FogService {
         this.skyTexture.copy(target.width, target.height);
     }
 
-    public void bindSkyTexture() {
-        this.skyTexture.bind();
-    }
-
     public void invalidateSkyTexture() {
         this.skyTexture.invalidate();
     }
