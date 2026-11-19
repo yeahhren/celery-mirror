@@ -15,14 +15,13 @@ public interface FogService {
     float getFogCutoff();
     float[] getFogColor();
 
-    ChunkShaderComponent.Factory<?> getBaseFogMode();
+    ChunkShaderComponent.Factory<?> getFogMode();
 
-    default ChunkShaderComponent.Factory<?> getFogMode() {
-        return SkyFog.select(this.getBaseFogMode());
-    }
-
-    default boolean useSkyFog() {
-        return false;
+    /**
+     * {@return the GL handle for a viewport-sized texture with the sky, or 0 when not available}
+     */
+    default int getSkyTexture() {
+        return 0;
     }
 
     default float getSkyFogEdgeStart() {

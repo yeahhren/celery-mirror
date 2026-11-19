@@ -5,6 +5,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
 import org.embeddedt.embeddium.impl.Celeritas;
 import org.embeddedt.embeddium.impl.render.chunk.fog.FogService;
+import org.embeddedt.embeddium.impl.render.chunk.fog.SkyTextureCopy;
 import org.lwjgl.opengl.GL20;
 
 import com.mojang.blaze3d.platform.GlStateManager;
@@ -80,7 +81,12 @@ public class FogHelper implements FogService {
         //?}
     }
 
-    public ChunkFogMode getBaseFogMode() {
+    public ChunkFogMode getFogMode() {
+        ChunkFogMode mode = this.getVanillaFogMode();
+        return mode == ChunkFogMode.SMOOTH && this.getSkyTexture() != 0 ? ChunkFogMode.SMOOTH_SKY : mode;
+    }
+
+    private ChunkFogMode getVanillaFogMode() {
         //? if <1.17 {
         /*int mode = GlStateManager.FOG.mode;
 
@@ -101,9 +107,29 @@ public class FogHelper implements FogService {
         return ChunkFogMode.SMOOTH;
     }
 
+    private final SkyTextureCopy skyTexture = new SkyTextureCopy(ModernGlStateService.INSTANCE);
+
     @Override
-    public boolean useSkyFog() {
-        return Celeritas.options().quality.useSkyFog;
+    public int getSkyTexture() {
+        return this.skyTexture.getTexture();
+    }
+
+    public void captureSkyTexture() {
+        if (!SkyTextureCopy.shouldProvide(Celeritas.options().quality.useSkyFog)) {
+            this.skyTexture.delete();
+            return;
+        }
+
+        var target = Minecraft.getInstance().getMainRenderTarget();
+        this.skyTexture.copy(target.width, target.height);
+    }
+
+    public void bindSkyTexture() {
+        this.skyTexture.bind();
+    }
+
+    public void invalidateSkyTexture() {
+        this.skyTexture.invalidate();
     }
 
     @Override

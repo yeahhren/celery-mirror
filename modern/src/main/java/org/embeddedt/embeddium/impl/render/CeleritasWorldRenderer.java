@@ -321,15 +321,6 @@ public class CeleritasWorldRenderer extends SimpleWorldRenderer<ClientLevel,
     /*public int nextFrame() {
         return this.frame++;
     }
-
-    @Override
-    protected void captureSkyFog() {
-        var target = Minecraft.getInstance().getMainRenderTarget();
-        try (var pass = com.mojang.blaze3d.systems.RenderSystem.getDevice().createCommandEncoder()
-                .createRenderPass(() -> "Sky fog capture", target.getColorTextureView(), java.util.OptionalInt.empty())) {
-            org.embeddedt.embeddium.impl.render.chunk.fog.SkyFog.capture(target.width, target.height);
-        }
-    }
     *///?}
 
     public void setCurrentViewport(Viewport viewport) {

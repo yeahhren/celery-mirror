@@ -46,6 +46,8 @@ public class CloudShader implements AutoCloseable {
     public void prepareForDraw(Matrix4f modelViewMatrix, Matrix4f projectionMatrix, float r, float g, float b, float a) {
         this.program = this.programs.computeIfAbsent(FogHelper.INSTANCE.getFogMode(), CloudShader::createShader);
         this.program.bind();
+        FogHelper.INSTANCE.bindSkyTexture();
+
         this.program.getInterface().setupState(modelViewMatrix, projectionMatrix, r, g, b, a);
     }
 
