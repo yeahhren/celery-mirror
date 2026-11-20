@@ -82,6 +82,10 @@ public class ModernCloudRenderer {
         return event.getCloudRenderDistance();
     }
 
+    public static float getCloudRange() {
+        return fireModifyCloudRenderDistanceEvent(CLOUD_RANGE_CHUNKS) * 16.0f;
+    }
+
     public void render(@Nullable ClientLevel world, LocalPlayer player, Matrix4f modelViewMatrix, Matrix4f projectionMatrix, float ticks, float tickDelta, double cameraX, double cameraY, double cameraZ) {
         if (world == null) {
             return;
@@ -94,7 +98,7 @@ public class ModernCloudRenderer {
             return;
         }
 
-        float range = fireModifyCloudRenderDistanceEvent(CLOUD_RANGE_CHUNKS) * 16.0f;
+        float range = getCloudRange();
         float fogEnd = getFogEnd(range);
 
         if (fogEnd <= 0.0f) {
