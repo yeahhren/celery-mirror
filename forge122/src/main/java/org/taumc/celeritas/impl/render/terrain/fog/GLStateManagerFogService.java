@@ -79,6 +79,10 @@ public class GLStateManagerFogService implements FogService {
         this.skyTexture.invalidate();
     }
 
+    public void deleteSkyTexture() {
+        this.skyTexture.delete();
+    }
+
     @Override
     public float getSkyFogEdgeStart() {
         return this.getSkyFogEdgeEnd() * 0.75F;

@@ -96,6 +96,10 @@ public class FogHelper implements FogService {
         this.skyTexture.invalidate();
     }
 
+    public void deleteSkyTexture() {
+        this.skyTexture.delete();
+    }
+
     private static class PostmodernFogComponent implements ChunkShaderComponent {
         private static final ChunkShaderComponent.Factory<PostmodernFogComponent> FACTORY = new Factory(false);
         private static final ChunkShaderComponent.Factory<PostmodernFogComponent> SKY_FACTORY = new Factory(true);

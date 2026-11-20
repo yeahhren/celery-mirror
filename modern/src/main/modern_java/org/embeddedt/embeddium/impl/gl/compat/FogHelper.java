@@ -128,6 +128,10 @@ public class FogHelper implements FogService {
         this.skyTexture.invalidate();
     }
 
+    public void deleteSkyTexture() {
+        this.skyTexture.delete();
+    }
+
     @Override
     public float getSkyFogEdgeStart() {
         float end = this.getSkyFogEdgeEnd();
